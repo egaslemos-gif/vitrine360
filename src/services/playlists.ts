@@ -1,7 +1,8 @@
 import { and, asc, eq, max, sql } from "drizzle-orm";
-import { db, ensureSchema } from "@/db";
+import { db, ensureSchema, type AllocationTx } from "@/db";
 import { contents, devices, playlistItems, playlists, schedules } from "@/db/schema";
 import { logActivity } from "@/services/activity-log";
+import type { EnqueueCommandInput } from "@/services/device-commands";
 import {
   TRANSITIONS,
   assertTransition,
@@ -9,6 +10,39 @@ import {
   type Transition,
 } from "@/domain/types";
 import { z } from "zod";
+
+/**
+ * PLAYLIST-ATOMICITY — mutex por playlist (em processo), mesmo padrão de
+ * withTenantAllocationLock. Combinado com a transacção BEGIN IMMEDIATE do
+ * libsql (db.transaction), garante que o cálculo max(position)+1 nunca corre
+ * em paralelo para a mesma playlist dentro deste processo; entre processos /
+ * ligações, o BEGIN IMMEDIATE serializa os escritores (o perdedor recebe
+ * SQLITE_BUSY antes de qualquer escrita — falha controlada, segura para
+ * repetir, sem estado parcial).
+ */
+const playlistMutationChains = new Map<string, Promise<unknown>>();
+
+async function withPlaylistMutationLock<T>(
+  playlistId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = playlistMutationChains.get(playlistId) ?? Promise.resolve();
+  let release!: () => void;
+  const hold = new Promise<void>((r) => {
+    release = r;
+  });
+  const tail = prev.then(() => hold);
+  playlistMutationChains.set(playlistId, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (playlistMutationChains.get(playlistId) === tail) {
+      playlistMutationChains.delete(playlistId);
+    }
+  }
+}
 
 export const createPlaylistSchema = z.object({
   name: z.string().min(1).max(200),
@@ -156,60 +190,94 @@ export async function addPlaylistItem(params: {
   transition?: Transition | string;
   userId?: string;
 }) {
-  const [playlist] = await db
-    .select()
-    .from(playlists)
-    .where(
-      and(
-        eq(playlists.id, params.playlistId),
-        eq(playlists.tenantId, params.tenantId),
-      ),
-    )
-    .limit(1);
-  if (!playlist) throw new Error("Playlist not found");
-
-  const [content] = await db
-    .select()
-    .from(contents)
-    .where(
-      and(
-        eq(contents.id, params.contentId),
-        eq(contents.tenantId, params.tenantId),
-      ),
-    )
-    .limit(1);
-  if (!content) throw new Error("Content not found");
-
   const transition =
     params.transition !== undefined
       ? assertTransition(params.transition)
       : ("fade" satisfies Transition);
-
-  const [{ value: maxPos }] = await db
-    .select({ value: max(playlistItems.position) })
-    .from(playlistItems)
-    .where(eq(playlistItems.playlistId, params.playlistId));
-
   const id = crypto.randomUUID();
-  await db.insert(playlistItems).values({
-    id,
-    playlistId: params.playlistId,
-    contentId: params.contentId,
-    position: (maxPos ?? -1) + 1,
-    durationOverrideMs: params.durationOverrideMs ?? null,
-    transition,
-  });
 
-  await bumpPlaylistVersion(params.playlistId, params.tenantId);
-  await logActivity({
-    userId: params.userId,
-    tenantId: params.tenantId,
-    action: "playlist.item_added",
-    resource: "playlist",
-    resourceId: params.playlistId,
-    metadata: { contentId: params.contentId },
+  // PLAYLIST-ATOMICITY: verificações de tenant, cálculo da posição, inserção
+  // do item, bump de versão e auditoria correm na MESMA transacção
+  // (BEGIN IMMEDIATE) usando sempre o handle tx — nunca a ligação principal.
+  return withPlaylistMutationLock(params.playlistId, async () => {
+    let pendingSyncHints: EnqueueCommandInput[] = [];
+
+    await db.transaction(async (tx) => {
+      const [playlist] = await tx
+        .select()
+        .from(playlists)
+        .where(
+          and(
+            eq(playlists.id, params.playlistId),
+            eq(playlists.tenantId, params.tenantId),
+          ),
+        )
+        .limit(1);
+      if (!playlist) throw new Error("Playlist not found");
+
+      const [content] = await tx
+        .select()
+        .from(contents)
+        .where(
+          and(
+            eq(contents.id, params.contentId),
+            eq(contents.tenantId, params.tenantId),
+          ),
+        )
+        .limit(1);
+      if (!content) throw new Error("Content not found");
+
+      const [{ value: maxPos }] = await tx
+        .select({ value: max(playlistItems.position) })
+        .from(playlistItems)
+        .where(eq(playlistItems.playlistId, params.playlistId));
+
+      await tx.insert(playlistItems).values({
+        id,
+        playlistId: params.playlistId,
+        contentId: params.contentId,
+        position: (maxPos ?? -1) + 1,
+        durationOverrideMs: params.durationOverrideMs ?? null,
+        transition,
+      });
+
+      const bump = await bumpPlaylistVersion(
+        params.playlistId,
+        params.tenantId,
+        tx,
+      );
+      pendingSyncHints = bump.pendingSyncHints;
+
+      // Auditoria ATÓMICA com a alteração (mesma transacção).
+      await logActivity(
+        {
+          userId: params.userId,
+          tenantId: params.tenantId,
+          action: "playlist.item_added",
+          resource: "playlist",
+          resourceId: params.playlistId,
+          metadata: { contentId: params.contentId },
+        },
+        tx,
+      );
+    });
+
+    // Pós-commit: hints FORCE_SYNC são best-effort (nunca falham a mutação).
+    // O player também converge pelo poll de versão do manifest.
+    if (pendingSyncHints.length > 0) {
+      const { enqueueDeviceCommand } = await import(
+        "@/services/device-commands"
+      );
+      for (const hint of pendingSyncHints) {
+        try {
+          await enqueueDeviceCommand(hint);
+        } catch {
+          /* never fail playlist mutation if command inbox is busy/unavailable */
+        }
+      }
+    }
+    return id;
   });
-  return id;
 }
 
 export async function reorderPlaylistItems(
@@ -340,11 +408,26 @@ export async function updatePlaylistItem(
   });
 }
 
+/**
+ * Incrementa a versão da playlist e o manifest_version dos devices ligados.
+ *
+ * PLAYLIST-ATOMICITY: com `tx`, TODAS as queries usam o handle recebido
+ * (nunca a ligação principal) e os hints FORCE_SYNC são DIFERIDOS — devolvidos
+ * em `pendingSyncHints` para o chamador enfileirar depois do commit
+ * (enqueueDeviceCommand usa a ligação principal; dentro da transacção
+ * causaria SQLITE_BUSY). Sem `tx`, comportamento histórico: enqueue imediato
+ * best-effort.
+ */
 export async function bumpPlaylistVersion(
   playlistId: string,
   tenantId?: string,
-) {
-  const [row] = await db
+  tx?: AllocationTx,
+): Promise<{
+  newVersion: number | null;
+  pendingSyncHints: EnqueueCommandInput[];
+}> {
+  const q = tx ?? db;
+  const [row] = await q
     .select()
     .from(playlists)
     .where(
@@ -353,22 +436,25 @@ export async function bumpPlaylistVersion(
         : eq(playlists.id, playlistId),
     )
     .limit(1);
-  if (!row) return;
-  await db
+  if (!row) return { newVersion: null, pendingSyncHints: [] };
+  const newVersion = row.version + 1;
+  await q
     .update(playlists)
     .set({
-      version: row.version + 1,
+      version: newVersion,
       updatedAt: new Date().toISOString(),
     })
     .where(eq(playlists.id, playlistId));
 
-  const linked = await db
+  const linked = await q
     .select()
     .from(devices)
     .where(eq(devices.currentPlaylistId, playlistId));
   const now = new Date().toISOString();
+  const pendingSyncHints: EnqueueCommandInput[] = [];
+  const { enqueueDeviceCommand } = await import("@/services/device-commands");
   for (const device of linked) {
-    await db
+    await q
       .update(devices)
       .set({
         manifestVersion: device.manifestVersion + 1,
@@ -376,7 +462,29 @@ export async function bumpPlaylistVersion(
         updatedAt: now,
       })
       .where(eq(devices.id, device.id));
+
+    // Push sync hint — player command poll (~5s) pulls FORCE_SYNC → runSyncCycle
+    if (device.tenantId && device.status === "ACTIVE") {
+      const hint: EnqueueCommandInput = {
+        tenantId: device.tenantId,
+        deviceId: device.id,
+        type: "FORCE_SYNC",
+        payload: {},
+        ttlMs: 30_000,
+        correlationId: `playlist:${playlistId}:v${newVersion}`,
+      };
+      if (tx) {
+        pendingSyncHints.push(hint);
+      } else {
+        try {
+          await enqueueDeviceCommand(hint);
+        } catch {
+          /* never fail playlist mutation if command inbox is busy/unavailable */
+        }
+      }
+    }
   }
+  return { newVersion, pendingSyncHints };
 }
 
 export async function duplicatePlaylist(
