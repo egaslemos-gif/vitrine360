@@ -1,0 +1,32 @@
+name: Device health cron
+
+# Runs the offline-device health scan every 15 minutes.
+# Replaces the Vercel cron (Hobby plan only allows daily cron jobs).
+# Requires the repository secret CRON_SECRET (must match the Vercel env var).
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: device-health-cron
+  cancel-in-progress: false
+
+jobs:
+  device-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call device-health endpoint
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          APP_URL: https://vitrine360-egaslemos-5751s-projects.vercel.app
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "CRON_SECRET secret is not configured" >&2
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 60 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "$APP_URL/api/internal/cron/device-health"
