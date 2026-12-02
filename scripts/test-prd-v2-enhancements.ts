@@ -110,7 +110,8 @@ async function main() {
       },
     ]);
 
-    const staleTime = new Date(Date.now() - 180 * 60_000).toISOString();
+    // Relative to the scan instant (noonUtc), not the wall clock, so the test is deterministic.
+    const staleTime = new Date(noonUtc.getTime() - 180 * 60_000).toISOString();
     await db.insert(devices).values({
       id: devId,
       tenantId: tid,

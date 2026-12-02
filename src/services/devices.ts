@@ -590,6 +590,17 @@ export async function setDeviceStatus(params: {
         ).withTenantAllocationLock(params.tenantId, (tx) => applyStatus(tx))
       : await applyStatus();
 
+    if (params.status === "DISABLED") {
+      // Ecrã desativado deixa de ser monitorizado: fecha alertas de saúde abertos
+      // para não continuarem no painel do tenant.
+      const { resolveOpenAlerts } = await import("@/services/device-alerts");
+      await resolveOpenAlerts(params.deviceId, [
+        "OFFLINE_CRITICAL",
+        "STORAGE_LOW",
+        "SYNC_ERROR",
+      ]);
+    }
+
     await logActivity({
       userId: params.userId,
       tenantId: params.tenantId,

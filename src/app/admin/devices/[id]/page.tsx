@@ -5,6 +5,7 @@ import { getDeviceObservability } from "@/services/devices";
 import { listTenantAlerts } from "@/services/device-alerts";
 import { DeviceObservabilityPanel } from "@/features/devices/device-observability-panel";
 import { DeviceControlConcept } from "@/features/devices/device-control-concept";
+import { DeviceStatusToggle } from "@/features/devices/device-status-toggle";
 import { DeviceAlertsAndStorage } from "@/features/devices/device-alerts-and-storage";
 import { Card, CardContent } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
@@ -196,6 +197,7 @@ export default async function DeviceDetailPage({
           >
             Diagnóstico
           </a>
+          <DeviceStatusToggle deviceId={device.id} status={device.status} />
         </div>
       </section>
     </div>
