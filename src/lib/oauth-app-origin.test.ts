@@ -47,8 +47,8 @@ test("allowlist is explicit (no vercel.app wildcard)", () => {
     AUTHORIZED_OAUTH_HOSTS.some((h) => h.includes("*")),
     false,
   );
-  assert.equal(AUTHORIZED_PUBLIC_OAUTH_ORIGINS.length, 3);
-  assert.equal(AUTHORIZED_OAUTH_HOSTS.length, 5);
+  assert.equal(AUTHORIZED_PUBLIC_OAUTH_ORIGINS.length, 4);
+  assert.equal(AUTHORIZED_OAUTH_HOSTS.length, 6);
 });
 
 test("isAuthorizedOAuthOrigin — HTTPS default port accepted on authorized hosts", () => {

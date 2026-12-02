@@ -9,6 +9,7 @@ export const AUTHORIZED_OAUTH_HOSTS = [
   "vitrine360-tv.vercel.app",
   "vitrine360-staging.vercel.app",
   "vitrine360-psi.vercel.app",
+  "vitrine360-egaslemos-5751s-projects.vercel.app",
   "localhost",
   "127.0.0.1",
 ] as const;
@@ -23,6 +24,7 @@ export const AUTHORIZED_PUBLIC_OAUTH_ORIGINS = [
   "https://vitrine360-tv.vercel.app",
   "https://vitrine360-staging.vercel.app",
   "https://vitrine360-psi.vercel.app",
+  "https://vitrine360-egaslemos-5751s-projects.vercel.app",
 ] as const;
 
 const PUBLIC_ORIGIN_SET = new Set<string>(AUTHORIZED_PUBLIC_OAUTH_ORIGINS);
