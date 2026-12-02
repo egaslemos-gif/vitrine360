@@ -27,13 +27,14 @@ function assertRole(role: string): UserRole {
 
 export async function listWorkspaceMembers(tenantId: string) {
   await ensureSchema();
-  return db
+  const rows = await db
     .select({
       id: users.id,
       email: users.email,
       name: users.name,
       role: memberships.role,
       status: memberships.status,
+      allowedGroupIdsJson: memberships.allowedGroupIdsJson,
       membershipId: memberships.id,
       createdAt: memberships.createdAt,
       updatedAt: memberships.updatedAt,
@@ -42,6 +43,24 @@ export async function listWorkspaceMembers(tenantId: string) {
     .innerJoin(users, eq(users.id, memberships.userId))
     .where(eq(memberships.tenantId, tenantId))
     .orderBy(asc(memberships.createdAt), asc(memberships.id));
+
+  return rows.map((r) => {
+    let allowedGroupIds: string[] = [];
+    if (r.allowedGroupIdsJson) {
+      try {
+        const parsed = JSON.parse(r.allowedGroupIdsJson);
+        if (Array.isArray(parsed)) {
+          allowedGroupIds = parsed.filter((x): x is string => typeof x === "string");
+        }
+      } catch {
+        allowedGroupIds = [];
+      }
+    }
+    return {
+      ...r,
+      allowedGroupIds,
+    };
+  });
 }
 
 export async function countActiveAdmins(
@@ -240,5 +259,44 @@ export async function removeMember(params: {
     resource: "membership",
     resourceId: target.id,
     metadata: { targetUserId: params.targetUserId },
+  });
+}
+
+export async function setMemberAllowedGroups(params: {
+  operatorId: string;
+  tenantId: string;
+  targetUserId: string;
+  allowedGroupIds: string[];
+}) {
+  await ensureSchema();
+  await assertOperatorCanManage(params.operatorId, params.tenantId);
+  const target = await getMembership(params.targetUserId, params.tenantId);
+  if (!target) throw new MembershipError("Membro não encontrado", 404);
+
+  const uniqueIds = Array.from(
+    new Set(params.allowedGroupIds.map((g) => g.trim()).filter(Boolean)),
+  );
+  const json = uniqueIds.length > 0 ? JSON.stringify(uniqueIds) : null;
+
+  await db
+    .update(memberships)
+    .set({
+      allowedGroupIdsJson: json,
+      updatedAt: new Date().toISOString(),
+    })
+    .where(
+      and(
+        eq(memberships.userId, params.targetUserId),
+        eq(memberships.tenantId, params.tenantId),
+      ),
+    );
+
+  await logActivity({
+    userId: params.operatorId,
+    tenantId: params.tenantId,
+    action: "MEMBER_GROUPS_UPDATED",
+    resource: "membership",
+    resourceId: target.id,
+    metadata: { targetUserId: params.targetUserId, allowedGroupIds: uniqueIds },
   });
 }

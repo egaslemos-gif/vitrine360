@@ -11,6 +11,7 @@ import {
   isEditableTarget,
   nextRepeatMode,
   resolveControlAvailability,
+  showPresentationProgress,
 } from "../src/player/playback/control-availability";
 import { formatPlaybackTime } from "../src/player/playback/format-time";
 import { isPristinePlaybackSnapshot } from "../src/player/playback/use-playback-state";
@@ -208,12 +209,20 @@ function main(): void {
     assert.ok(kbSrc.includes("ArrowUp"));
     assert.ok(kbSrc.includes("ArrowDown"));
     assert.ok(kbSrc.includes("SET_VOLUME"));
+    assert.ok(
+      kbSrc.includes("resolveControlAvailability") && kbSrc.includes("canVolume"),
+      "volume shortcuts must follow the per-type control contract",
+    );
   });
 
   test("CONTROL-016", "Seek keyboard", () => {
     assert.ok(controlsSrc.includes("ArrowLeft"));
     assert.ok(controlsSrc.includes("Home"));
     assert.ok(controlsSrc.includes("End"));
+    assert.ok(
+      kbSrc.includes("canSeek"),
+      "seek shortcuts (Home/End/arrows) must follow SEEK availability by type",
+    );
   });
 
   test("CONTROL-017", "Space shortcut", () => {
@@ -314,6 +323,19 @@ function main(): void {
     );
     // RP-05: IMAGE has presentation progress, not seek
     assert.equal(a.SEEK.visible, false);
+    assert.equal(a.VOLUME.visible, false);
+    const text = resolveControlAvailability(
+      playingState({
+        currentContentType: "TEXT",
+        durationMs: 8000,
+      }),
+    );
+    assert.equal(text.SEEK.visible, false);
+    assert.equal(text.VOLUME.visible, false);
+    assert.equal(text.MUTE.visible, false);
+    assert.ok(showPresentationProgress(
+      playingState({ currentContentType: "TEXT", durationMs: 8000 }),
+    ));
     const exp = resolveControlAvailability(
       playingState({
         currentContentType: "EXPERIENCE",

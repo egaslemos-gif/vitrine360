@@ -13,8 +13,13 @@
     "db:studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit",
     "test:domain": "tsx scripts/test-domain.ts",
+    "test:prd-v2": "tsx scripts/test-prd-v2-enhancements.ts",
     "test:acceptance": "tsx scripts/acceptance-mvp.ts",
     "test:tenant": "tsx scripts/test-tenant-isolation.ts",
+    "test:drive-mt": "tsx scripts/test-drive-multi-tenant.ts",
+    "test:drive-mt-2-2": "tsx scripts/test-drive-mt-phase2-2.ts",
+    "test:google-drive": "tsx scripts/test-google-drive-provider.ts",
+
     "test:security": "tsx scripts/test-security-audit.ts",
     "test:runtime": "tsx scripts/test-rate-limit.ts",
     "test:e2e-checklist": "tsx scripts/test-e2e-checklist.ts",

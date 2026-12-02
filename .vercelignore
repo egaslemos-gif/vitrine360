@@ -24,3 +24,16 @@ tests/**
 .env
 .env.*
 !.env.example
+scratch
+scratch/**
+# Lab / PoP — package exclusion only (files remain on disk; not for Preview upload)
+public/ffmpeg
+public/ffmpeg/**
+src/app/admin/lab-ffmpeg
+src/app/admin/lab-ffmpeg/**
+src/app/api/device/pop
+src/app/api/device/pop/**
+src/domain/proof-of-play.ts
+src/services/proof-of-play.ts
+scripts/smoke-proof-of-play.ts
+drizzle/0010_proof_of_play_events.sql

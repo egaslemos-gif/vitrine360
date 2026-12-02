@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { AccessDenied } from "@/components/access-denied";
 import { requireAdminPage } from "@/lib/admin-access";
+import { DriveConnectPanel } from "@/features/storage/drive-connect-panel";
 
 export default async function SettingsPage() {
   const session = await requireAdminPage("view_dashboard");
@@ -59,6 +60,13 @@ export default async function SettingsPage() {
           </div>
           <ChevronRight className="h-4 w-4 text-[var(--color-muted-foreground)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--color-primary)]" />
         </Link>
+      )}
+
+      {canManageWorkspace && (
+        <div>
+          <h2 className="ui-section-title mb-3">Armazenamento do workspace</h2>
+          <DriveConnectPanel />
+        </div>
       )}
 
       {/* System Info Cards */}

@@ -10,6 +10,12 @@ import { and, eq } from "drizzle-orm";
 import { format, toZonedTime } from "date-fns-tz";
 import { isWithinDailyWindow } from "@/domain/schedule-time";
 
+export type HybridScheduleSlice = {
+  scheduleId: string;
+  playlistId: string;
+  weightRatio: number;
+};
+
 export type EffectivePlaybackState = {
   deviceId: string;
   tenantId: string;
@@ -20,6 +26,11 @@ export type EffectivePlaybackState = {
   resolvedAt: string;
   timezone: string;
   emergencyContentId?: string | null;
+  /**
+   * When multiple schedules share the winning non-EMERGENCY priority and target
+   * distinct playlists, they are interleaved by `weightRatio` (PRD v2.0 §4.2).
+   */
+  hybridSchedules?: HybridScheduleSlice[];
 };
 
 export async function resolveEffectivePlayback(
@@ -145,6 +156,23 @@ export async function resolveEffectivePlayback(
     };
   }
 
+  // Hybrid mixing: collect all active schedules tied at the winning priority with playlists
+  const winningRank = rank[winner.priority] ?? 0;
+  const tiedWithPlaylist = matchingSchedules.filter(
+    (s) => (rank[s.priority] ?? 0) === winningRank && Boolean(s.playlistId),
+  );
+  const seenPlaylists = new Set<string>();
+  const hybridSchedules: HybridScheduleSlice[] = [];
+  for (const s of tiedWithPlaylist) {
+    if (!s.playlistId || seenPlaylists.has(s.playlistId)) continue;
+    seenPlaylists.add(s.playlistId);
+    hybridSchedules.push({
+      scheduleId: s.id,
+      playlistId: s.playlistId,
+      weightRatio: Math.max(1, Number(s.weightRatio) || 1),
+    });
+  }
+
   return {
     effectiveState: {
       ...baseState,
@@ -152,6 +180,7 @@ export async function resolveEffectivePlayback(
       source: "SCHEDULE" as const,
       scheduleId: winner.id,
       priority: winner.priority,
+      ...(hybridSchedules.length > 1 ? { hybridSchedules } : {}),
     },
   };
 }

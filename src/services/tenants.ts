@@ -1,5 +1,5 @@
 import { asc, eq } from "drizzle-orm";
-import { db } from "@/db";
+import { db, ensureSchema } from "@/db";
 import { tenants } from "@/db/schema";
 
 export const DEFAULT_TENANT_SLUG = "demo";
@@ -25,6 +25,7 @@ export async function createTenant(params: {
   name: string;
   slug: string;
 }) {
+  await ensureSchema();
   const id = crypto.randomUUID();
   await db.insert(tenants).values({
     id,
@@ -36,6 +37,7 @@ export async function createTenant(params: {
 }
 
 export async function getTenantById(id: string) {
+  await ensureSchema();
   const [row] = await db
     .select()
     .from(tenants)
@@ -45,6 +47,7 @@ export async function getTenantById(id: string) {
 }
 
 export async function getTenantBySlug(slug: string) {
+  await ensureSchema();
   const [row] = await db
     .select()
     .from(tenants)

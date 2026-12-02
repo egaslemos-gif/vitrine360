@@ -72,6 +72,7 @@ test("RBAC complete permission matrix", async (t) => {
     "manage_schedules",
     "view_logs",
     "view_dashboard",
+    "view_pop_reports",
   ];
 
   const EXPECTED_MATRIX: Record<UserRole, Permission[]> = {
@@ -90,8 +91,15 @@ test("RBAC complete permission matrix", async (t) => {
       "manage_schedules",
       "view_dashboard",
       "view_logs",
+      "view_pop_reports",
     ],
-    VIEWER: ["view_dashboard", "view_logs"],
+    VIEWER: ["view_dashboard", "view_logs", "view_pop_reports"],
+    INSTITUTIONAL_EDITOR: [
+      "manage_contents",
+      "manage_schedules",
+      "view_dashboard",
+    ],
+    ADVERTISER: ["manage_contents", "view_dashboard", "view_pop_reports"],
   };
 
   for (const [role, expectedPermissions] of Object.entries(EXPECTED_MATRIX) as Array<

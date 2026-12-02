@@ -2,8 +2,10 @@ import Link from "next/link";
 import { AccessDenied } from "@/components/access-denied";
 import { requireAdminPage } from "@/lib/admin-access";
 import { getDeviceObservability } from "@/services/devices";
+import { listTenantAlerts } from "@/services/device-alerts";
 import { DeviceObservabilityPanel } from "@/features/devices/device-observability-panel";
 import { DeviceControlConcept } from "@/features/devices/device-control-concept";
+import { DeviceAlertsAndStorage } from "@/features/devices/device-alerts-and-storage";
 import { Card, CardContent } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import { SectionHeader } from "@/components/ui/section-header";
@@ -21,7 +23,10 @@ export default async function DeviceDetailPage({
   if (!session) return <AccessDenied />;
 
   const { id } = await params;
-  const result = await getDeviceObservability(id, session.tenantId);
+  const [result, tenantAlerts] = await Promise.all([
+    getDeviceObservability(id, session.tenantId),
+    listTenantAlerts(session.tenantId),
+  ]);
   if (!result) {
     return (
       <div className="space-y-4">
@@ -37,6 +42,9 @@ export default async function DeviceDetailPage({
   }
 
   const { device, observability } = result;
+  const deviceAlerts = tenantAlerts
+    .filter((row) => row.alert.deviceId === device.id)
+    .map((row) => row.alert);
   const presence = observability.presence?.status ?? "OFFLINE";
   const currentTitle =
     observability.runtime?.currentContentId != null
@@ -108,6 +116,20 @@ export default async function DeviceDetailPage({
             </div>
           </CardContent>
         </Card>
+      </section>
+
+      <section className="space-y-3">
+        <SectionHeader
+          title="Armazenamento, Ligação & Alertas"
+          description="Telemetria de cache offline, modos compatíveis por ecrã e alertas activos"
+        />
+        <DeviceAlertsAndStorage
+          deviceCode={device.deviceCode ?? null}
+          hardwareInfo={device.hardwareInfo ?? null}
+          storageUsageBytes={device.storageUsageBytes ?? null}
+          storageQuotaBytes={device.storageQuotaBytes ?? null}
+          alerts={deviceAlerts}
+        />
       </section>
 
       <section className="space-y-3">

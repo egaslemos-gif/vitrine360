@@ -29,6 +29,7 @@ export type GoogleIdentityClaims = {
 
 export {
   appOriginFrom,
+  canStartGoogleOAuthOnOrigin,
   isAuthorizedOAuthOrigin,
   safeAppRelativeRedirect,
   AUTHORIZED_OAUTH_HOSTS,

@@ -1,6 +1,6 @@
 {
-  "name": "Vitrine360 Player",
-  "short_name": "Vitrine360",
+  "name": "VitrineDisplay 360 Player",
+  "short_name": "VitrineDisplay 360",
   "start_url": "/player",
   "display": "fullscreen",
   "background_color": "#070b14",

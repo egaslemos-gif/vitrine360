@@ -248,6 +248,130 @@ export function ensureSchema(): Promise<void> {
       await client.execute(
         "CREATE INDEX IF NOT EXISTS device_command_inbox_expires_idx ON device_command_inbox (expires_at)",
       );
+      // PRD Mestre §5.3 — Proof of Play (runtime self-heal; journal 0010)
+      await client.execute(`CREATE TABLE IF NOT EXISTS proof_of_play_events (
+        id text PRIMARY KEY NOT NULL,
+        tenant_id text NOT NULL,
+        device_id text NOT NULL,
+        content_id text,
+        playlist_id text,
+        playlist_item_id text,
+        schedule_id text,
+        campaign_id text,
+        media_asset_id text,
+        started_at text NOT NULL,
+        ended_at text,
+        duration_ms integer,
+        expected_duration_ms integer,
+        completion_ratio real,
+        status text NOT NULL,
+        error_code text,
+        manifest_version integer,
+        player_version text,
+        session_id text,
+        checksum text,
+        raw_observation text DEFAULT '{}' NOT NULL,
+        created_at text DEFAULT (datetime('now')) NOT NULL,
+        FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE cascade,
+        FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE cascade,
+        FOREIGN KEY (content_id) REFERENCES contents(id) ON DELETE set null,
+        FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE set null,
+        FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE set null,
+        FOREIGN KEY (media_asset_id) REFERENCES media_assets(id) ON DELETE set null
+      )`);
+      await client.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS pop_dedupe_uidx ON proof_of_play_events (device_id, session_id, playlist_item_id, started_at)",
+      );
+      await client.execute(
+        "CREATE INDEX IF NOT EXISTS pop_tenant_started_idx ON proof_of_play_events (tenant_id, started_at)",
+      );
+      await client.execute(
+        "CREATE INDEX IF NOT EXISTS pop_device_started_idx ON proof_of_play_events (device_id, started_at)",
+      );
+      await client.execute(
+        "CREATE INDEX IF NOT EXISTS pop_content_started_idx ON proof_of_play_events (content_id, started_at)",
+      );
+      await client.execute(
+        "CREATE INDEX IF NOT EXISTS pop_campaign_idx ON proof_of_play_events (campaign_id)",
+      );
+      await client.execute(
+        "CREATE INDEX IF NOT EXISTS pop_tenant_device_idx ON proof_of_play_events (tenant_id, device_id)",
+      );
+      // DRIVE-MT Fase 2 — tenant storage configs (local self-heal; not prod Turso gate)
+      await client.execute(`CREATE TABLE IF NOT EXISTS tenant_storage_configs (
+        id text PRIMARY KEY NOT NULL,
+        tenant_id text NOT NULL,
+        provider text DEFAULT 'platform' NOT NULL,
+        google_refresh_token_enc text,
+        google_folder_id text,
+        google_account_email text,
+        status text DEFAULT 'DISCONNECTED' NOT NULL,
+        last_error text,
+        connected_at text,
+        disconnected_at text,
+        created_at text DEFAULT (datetime('now')) NOT NULL,
+        updated_at text DEFAULT (datetime('now')) NOT NULL,
+        FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE cascade
+      )`);
+      await client.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS tenant_storage_configs_tenant_uidx ON tenant_storage_configs (tenant_id)",
+      );
+      await client.execute(
+        "CREATE INDEX IF NOT EXISTS tenant_storage_configs_status_idx ON tenant_storage_configs (status)",
+      );
+
+      // PRD Mestre v2.0 — additive self-healing columns + device_alerts (journal 0013)
+      const additiveColumns = [
+        "ALTER TABLE tenants ADD COLUMN sector text NOT NULL DEFAULT 'GENERAL'",
+        "ALTER TABLE tenants ADD COLUMN operating_hours_json text",
+        "ALTER TABLE memberships ADD COLUMN allowed_group_ids_json text",
+        "ALTER TABLE devices ADD COLUMN hardware_info text",
+        "ALTER TABLE devices ADD COLUMN storage_usage_bytes integer",
+        "ALTER TABLE devices ADD COLUMN storage_quota_bytes integer",
+        "ALTER TABLE contents ADD COLUMN category text NOT NULL DEFAULT 'INSTITUTIONAL'",
+        "ALTER TABLE contents ADD COLUMN advertiser_name text",
+        "ALTER TABLE contents ADD COLUMN approval_status text NOT NULL DEFAULT 'APPROVED'",
+        "ALTER TABLE contents ADD COLUMN uploaded_by_user_id text",
+        "ALTER TABLE playlists ADD COLUMN playlist_type text NOT NULL DEFAULT 'INSTITUTIONAL'",
+        "ALTER TABLE schedules ADD COLUMN weight_ratio integer NOT NULL DEFAULT 1",
+        "ALTER TABLE plans ADD COLUMN price_monthly_cents integer NOT NULL DEFAULT 0",
+        "ALTER TABLE plans ADD COLUMN currency text NOT NULL DEFAULT 'MZN'",
+        "ALTER TABLE proof_of_play_events ADD COLUMN event_uuid text",
+      ];
+      for (const ddl of additiveColumns) {
+        try {
+          await client.execute(ddl);
+        } catch (err) {
+          if (!String(err).toLowerCase().includes("duplicate column")) {
+            throw err;
+          }
+        }
+      }
+      await client.execute(
+        "CREATE INDEX IF NOT EXISTS contents_category_idx ON contents (tenant_id, category)",
+      );
+      await client.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS pop_event_uuid_uidx ON proof_of_play_events (event_uuid)",
+      );
+      await client.execute(`CREATE TABLE IF NOT EXISTS device_alerts (
+        id text PRIMARY KEY NOT NULL,
+        tenant_id text NOT NULL,
+        device_id text NOT NULL,
+        alert_type text NOT NULL,
+        status text DEFAULT 'OPEN' NOT NULL,
+        message text NOT NULL,
+        opened_at text DEFAULT (datetime('now')) NOT NULL,
+        resolved_at text,
+        FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE cascade,
+        FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE cascade
+      )`);
+      await client.execute(
+        "CREATE INDEX IF NOT EXISTS device_alerts_tenant_status_idx ON device_alerts (tenant_id, status)",
+      );
+      await client.execute(
+        "CREATE INDEX IF NOT EXISTS device_alerts_device_type_status_idx ON device_alerts (device_id, alert_type, status)",
+      );
+
       // PI-10L: diagnose duplicates → create unique only when safe; never mask as OK
       const { ensureMediaChecksumUniqueIntegrity } = await import(
         "@/services/media-checksum-integrity"

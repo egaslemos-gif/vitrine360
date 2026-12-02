@@ -1,6 +1,14 @@
 /**
  * RUNTIME-PLAYBACK-04/05 — Which controls are available for media + status.
  * Pure; no DOM. Controller remains defensive regardless.
+ *
+ * Contract by content type (single source — UI + keyboard must both use this):
+ *
+ *   VIDEO / AUDIO  — play/pause/stop/nav/restart + seek when duration known + volume/mute
+ *   IMAGE / GIF    — play/pause/stop/nav/restart + presentation progress (no seek/volume)
+ *   TEXT-like      — TEXT, NOTICE, EVENT, NEWS, QR_CODE: same as IMAGE (timer slides)
+ *   CLOCK          — play/pause/stop/nav/restart (no seek/volume; clock keeps ticking visually)
+ *   EXPERIENCE     — nav/restart/repeat/fullscreen only; no fake pause/stop/seek/volume
  */
 
 import type { PlaybackState, RepeatMode } from "@/domain/playback-state";
@@ -22,14 +30,48 @@ export type ControlAvailability = Record<
   { enabled: boolean; visible: boolean }
 >;
 
-function isAvType(type: string | null | undefined): boolean {
+/** Native AV element types — seek + volume apply. */
+export function isAvContentType(type: string | null | undefined): boolean {
   const t = (type ?? "").toUpperCase();
   return t === "VIDEO" || t === "AUDIO";
 }
 
-function isStillType(type: string | null | undefined): boolean {
+/** Still media with a presentation timer (no AV APIs). */
+export function isStillContentType(type: string | null | undefined): boolean {
   const t = (type ?? "").toUpperCase();
   return t === "IMAGE" || t === "GIF";
+}
+
+/**
+ * Textual / payload slides driven by the presentation timer.
+ * Never call video/audio APIs for these.
+ */
+export function isTextLikeContentType(type: string | null | undefined): boolean {
+  const t = (type ?? "").toUpperCase();
+  return (
+    t === "TEXT" ||
+    t === "NOTICE" ||
+    t === "EVENT" ||
+    t === "NEWS" ||
+    t === "QR_CODE"
+  );
+}
+
+export function isExperienceContentType(
+  type: string | null | undefined,
+): boolean {
+  return (type ?? "").toUpperCase() === "EXPERIENCE";
+}
+
+export function isClockContentType(type: string | null | undefined): boolean {
+  return (type ?? "").toUpperCase() === "CLOCK";
+}
+
+/** Types that show a read-only presentation progress bar (not seek). */
+export function usesPresentationProgress(
+  type: string | null | undefined,
+): boolean {
+  return isStillContentType(type) || isTextLikeContentType(type);
 }
 
 export function resolveControlAvailability(
@@ -42,15 +84,12 @@ export function resolveControlAvailability(
   const loading = state.status === "LOADING";
   const error = state.status === "ERROR";
   const ended = state.status === "ENDED";
-  const av = isAvType(type);
-  const experience = (type ?? "").toUpperCase() === "EXPERIENCE";
+  const av = isAvContentType(type);
+  const experience = isExperienceContentType(type);
 
-  // Seek only for native AV with known duration — not IMAGE/GIF/EXPERIENCE.
+  // Seek only for native AV with known duration — not IMAGE/TEXT/CLOCK/EXPERIENCE.
   const seekable =
-    hasItem &&
-    av &&
-    state.durationMs != null &&
-    state.durationMs > 0;
+    hasItem && av && state.durationMs != null && state.durationMs > 0;
 
   const navOk = hasItem && count > 0 && !loading;
 
@@ -79,9 +118,7 @@ export function resolveControlAvailability(
     RESTART: { visible: true, enabled: hasItem && !loading },
     SEEK: {
       visible: av,
-      enabled:
-        seekable &&
-        (state.status === "PLAYING" || state.status === "PAUSED"),
+      enabled: seekable && (state.status === "PLAYING" || state.status === "PAUSED"),
     },
     VOLUME: {
       visible: av && !experience,
@@ -99,10 +136,10 @@ export function resolveControlAvailability(
   };
 }
 
-/** Presentation progress bar (read-only) for still media — not seek. */
+/** Presentation progress bar (read-only) for timer-driven slides — not seek. */
 export function showPresentationProgress(state: PlaybackState): boolean {
   return (
-    isStillType(state.currentContentType) &&
+    usesPresentationProgress(state.currentContentType) &&
     state.durationMs != null &&
     state.durationMs > 0 &&
     (state.status === "PLAYING" ||

@@ -34,6 +34,26 @@ test("PRO02-001", "native events never start playback unless the controller want
   const slide = adapter.slice(adapter.indexOf("function Slide("));
   const direct = slide.match(/ensureMediaPlayback\(el, \{/g) ?? [];
   assert.equal(direct.length, 2, "only the guard (startIfWanted) and the mount path (setMediaEl, PLAYING only) call ensureMediaPlayback");
+  assert.ok(
+    slide.includes("controls={false}") && /type === "VIDEO"/.test(slide),
+    "VIDEO <video> must set controls={false} explicitly",
+  );
+  assert.ok(
+    slide.includes('data-media-cover="video"') &&
+      slide.includes("coverNativeChrome") &&
+      slide.includes("elementPlaying"),
+    "VIDEO keeps an opaque cover until the element fires playing (hides Chromium TV giant Play)",
+  );
+  assert.ok(
+    !slide.includes("▶") || !/data-media-cover[\s\S]{0,400}▶/.test(slide),
+    "media cover must not paint a giant Play glyph of its own",
+  );
+  const ensureSrc = read("src/player/playback/ensure-media-playback.ts");
+  assert.ok(
+    ensureSrc.includes("preferMutedStart") &&
+      ensureSrc.includes("prefer muted autoplay first"),
+    "signage path prefers muted start before audible restore",
+  );
   assert.ok((slide.match(/startIfWanted\(/g) ?? []).length >= 6, "loadedmetadata/loadeddata/canplay of VIDEO and AUDIO go through the guard");
 });
 
@@ -177,13 +197,16 @@ test("PRO02-009", "EXPERIENCE: no fake pause/stop (sandbox cannot be suspended);
     assert.equal(a.STOP.enabled, true, `${t} stop`);
   }
   const kb = read("src/player/playback/use-playback-keyboard.ts");
-  assert.ok(kb.includes('st.currentContentType === "EXPERIENCE"') && kb.includes("no fake pause"));
+  assert.ok(
+    (kb.includes("isExperienceContentType") || kb.includes('st.currentContentType === "EXPERIENCE"')) &&
+      kb.includes("no fake pause"),
+  );
 });
 
 // ── P1-C ─────────────────────────────────────────────────────────────────
 test("PRO02-010", "UI reflects effective audio: blocked sound is shown as silent, zero volume is not mute, unmute restores level", () => {
   const ctl = read("src/player/playback/playback-controls.tsx");
-  assert.ok(ctl.includes("soundBlocked") && ctl.includes('"Ativar som"'));
+  assert.ok(ctl.includes("soundBlocked") && ctl.includes("Ativar som"));
   assert.ok(ctl.includes("lastAudibleVolumeRef") && /state\.volume === 0/.test(ctl));
   assert.ok(/const silent = state\.muted \|\| soundBlocked/.test(ctl));
   const store = new MediaSignalStore();

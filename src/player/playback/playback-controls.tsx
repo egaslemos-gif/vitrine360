@@ -107,10 +107,12 @@ export function PlaybackControls({
   const soundBlocked = isPlaying && !state.muted && signals.audioBlocked && !playBlocked;
   const buffering = isPlaying && signals.buffering && !playBlocked;
   const showPause = isPlaying && !playBlocked;
+  // Discrete status only — never a permanent full-screen Play affordance (native
+  // browser overlays are outside app control; keep our chrome compact).
   const statusNote = playBlocked
-    ? "O navegador bloqueou a reprodução — toque para reproduzir"
+    ? "Reprodução bloqueada — prima OK / toque para continuar"
     : soundBlocked
-      ? "Som bloqueado pelo navegador — toque para ativar"
+      ? "Sem som — prima OK / toque para ativar"
       : state.status === "LOADING" || buffering
         ? "A carregar…"
         : state.status === "ERROR"
@@ -120,7 +122,7 @@ export function PlaybackControls({
               ? "O dispositivo não conseguiu descodificar o conteúdo"
               : signals.errorKind === "unsupported"
                 ? "Formato não suportado neste dispositivo"
-                : null
+                : "Erro de reprodução — a avançar…"
           : null;
   const positionLabel = formatPlaybackTime(
     previewMs != null ? previewMs : state.positionMs,

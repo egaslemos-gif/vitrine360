@@ -12,10 +12,15 @@ import {
   useRef,
   useState,
   useCallback,
+  useSyncExternalStore,
   type CSSProperties,
   type MutableRefObject,
 } from "react";
-import { createObjectUrl, getConfig, putAssetBlob } from "@/player/cache/indexed-db";
+import { getConfig } from "@/player/cache/indexed-db";
+import {
+  putCachedMedia,
+  resolveCachedMediaUrl,
+} from "@/player/cache/media-cache";
 import { useLiveClock } from "@/features/contents/use-live-clock";
 import { ExperiencePlaybackSlide } from "@/player/playback/experience-slide";
 import {
@@ -126,19 +131,28 @@ export function PlaybackRendererAdapter({
   }
 
   // Single presentation timer owner (RP-03). PAUSE/STOP/ERROR ⇒ not PLAYING ⇒ stop.
+  // Depend on stable item identity + generation/status only — not the `item` object
+  // reference or durationMs churn — so setItems()/SYNC republish cannot stop+restart
+  // the timer from 0 and strand the playlist on the first slide ("piscar").
+  const itemId = item?.playlistItemId ?? null;
+  const itemType = item?.type ?? "";
+  const itemDurationMs = item?.durationMs ?? 0;
+  const timerEligible = !!item && usesPresentationTimer(item);
+  const durationRef = useRef(8000);
+  durationRef.current =
+    state.durationMs != null && state.durationMs > 0
+      ? state.durationMs
+      : Math.max(itemDurationMs || 8000, 2000);
   useEffect(() => {
     const timer = timerRef.current!;
-    if (!item || !usesPresentationTimer(item) || status !== "PLAYING") {
+    if (!itemId || !timerEligible || status !== "PLAYING") {
       timer.stop();
       return;
     }
 
-    const duration =
-      state.durationMs != null && state.durationMs > 0
-        ? state.durationMs
-        : Math.max(item.durationMs || 8000, 2000);
     const gen = generation;
     const startPosition = controller.getState().positionMs;
+    const duration = durationRef.current;
 
     timer.start({
       generation: gen,
@@ -156,9 +170,13 @@ export function PlaybackRendererAdapter({
     });
 
     return () => {
-      timer.stop();
+      // Only tear down if this effect instance still owns the timer generation
+      // (avoids Strict Mode / rapid dep churn killing a replacement start).
+      if (timer.boundGeneration === gen) {
+        timer.stop();
+      }
     };
-  }, [item, status, generation, state.durationMs, controller]);
+  }, [itemId, itemType, timerEligible, status, generation, controller]);
 
   useEffect(() => {
     const timer = timerRef.current;
@@ -205,6 +223,12 @@ export function PlaybackRendererAdapter({
           onUnrecoverable: onPlayFail,
           desiredMuted: state.muted,
           desiredVolume: state.volume,
+          onAudioBlocked: (blocked) => {
+            signals?.patch({
+              audioBlocked: blocked,
+              ...(blocked === false ? { playBlocked: false } : {}),
+            });
+          },
         });
       } else {
         try {
@@ -217,7 +241,7 @@ export function PlaybackRendererAdapter({
         }
       }
     }
-  }, [status, state.volume, state.muted, generation, controller]);
+  }, [status, state.volume, state.muted, generation, controller, signals]);
 
   // A new item/generation never inherits the seek still in flight of the previous element.
   useEffect(() => {
@@ -381,7 +405,28 @@ function Slide({
   const nativeEnded = usesNativeMediaEnded(item);
   const still = isStillMedia(item);
   const fit = mediaStyleFor(item.fitMode);
-  
+
+  // Keep <video muted> while policy forces silence — avoids React re-applying unmuted
+  // and undoing muted autoplay (critical on Chromium TV / WebView).
+  const audioBlocked = useSyncExternalStore(
+    (onStoreChange) => (signals ? signals.subscribe(onStoreChange) : () => undefined),
+    () => signals?.get().audioBlocked ?? false,
+    () => false,
+  );
+  const playBlocked = useSyncExternalStore(
+    (onStoreChange) => (signals ? signals.subscribe(onStoreChange) : () => undefined),
+    () => signals?.get().playBlocked ?? false,
+    () => false,
+  );
+  const videoMutedAttr = muted || audioBlocked || status === "LOADING";
+  // Chromium Smart TVs paint a giant native Play glyph on a paused/empty <video>.
+  // Keep an opaque app cover until the element actually fires `playing` (or the user
+  // must gesture). This is not our PlaybackControls Play button.
+  const [elementPlaying, setElementPlaying] = useState(false);
+  useEffect(() => {
+    setElementPlaying(false);
+  }, [generation, url]);
+
   const localMediaRef = useRef<HTMLMediaElement | null>(null);
 
   useEffect(() => {
@@ -475,7 +520,10 @@ function Slide({
     const pending = pendingReadyRef.current;
     pendingReadyRef.current = null;
     pending?.();
-  }, [generation, onMediaEvent]);
+    // Only generation must re-arm LOADING. onMediaEvent identity changes must not
+    // re-dispatch MEDIA_LOADING while PLAYING (timer tear-down / fade flash).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [generation]);
 
   const latestPlayback = useRef({ status, muted, volume, emitPlayFail });
   useEffect(() => {
@@ -493,9 +541,16 @@ function Slide({
         onUnrecoverable: emitPlayFail,
         desiredMuted: s.muted,
         desiredVolume: s.volume,
+        onAudioBlocked: (blocked) => {
+          signals?.patch({
+            audioBlocked: blocked,
+            // Muted start succeeded → clear stale play-blocked chrome.
+            ...(blocked === false ? { playBlocked: false } : {}),
+          });
+        },
       });
     },
-    [controller, generation, emitPlayFail],
+    [controller, generation, emitPlayFail, signals],
   );
 
   // Observable (presentation-only) signals: what the element really does.
@@ -610,6 +665,12 @@ function Slide({
           onUnrecoverable: cur.emitPlayFail,
           desiredMuted: cur.muted,
           desiredVolume: cur.volume,
+          onAudioBlocked: (blocked) => {
+            signals?.patch({
+              audioBlocked: blocked,
+              ...(blocked === false ? { playBlocked: false } : {}),
+            });
+          },
         });
       } else if (cur.status === "PAUSED" || cur.status === "STOPPED") {
         // Mounted while the user already paused/stopped: never auto-start.
@@ -617,7 +678,7 @@ function Slide({
         el.pause();
       }
     },
-    [mediaRef, bindSignals],
+    [mediaRef, bindSignals, signals],
   );
 
   // Native failure -> observable classification (no URLs / messages from the browser).
@@ -649,9 +710,35 @@ function Slide({
         return;
       }
 
-      // PLAYBACK-HISENSE-VIDEO-01: Smart TVs (Hisense Vidaa) fail to stream video via blob URL.
-      // If we are online, bypass IndexedDB and force a direct HTTP byte-range request.
-      if (item.type === "VIDEO" && navigator.onLine) {
+      // PRD v2.0 §4.3 — Prefer Cache API (`/v360-media-cache/<id>` with local HTTP 206 Range)
+      // or IndexedDB cache FIRST: works identically offline & online without re-fetching
+      // and avoids blob: URL failures on Smart TVs (Hisense Vidaa / WebOS).
+      const cached = await resolveCachedMediaUrl(assetId, asset?.mimeType).catch(
+        () => null,
+      );
+      if (cancelled) {
+        if (cached?.isObjectUrl) URL.revokeObjectURL(cached.url);
+        return;
+      }
+      if (cached) {
+        // On Smart TVs that reject blob: URLs for <video>, prefer online HTTP Range if SW isn't serving Cache API
+        if (
+          !(
+            item.type === "VIDEO" &&
+            cached.isObjectUrl &&
+            typeof navigator !== "undefined" &&
+            navigator.onLine
+          )
+        ) {
+          if (cached.isObjectUrl) revoked = cached.url;
+          setUrl(cached.url);
+          return;
+        }
+        URL.revokeObjectURL(cached.url);
+      }
+
+      // Online fallback for VIDEO not yet cached (or blob-only without SW): stream via direct HTTP byte-range.
+      if (item.type === "VIDEO" && typeof navigator !== "undefined" && navigator.onLine) {
         try {
           const config = await getConfig();
           if (config?.deviceToken) {
@@ -663,14 +750,15 @@ function Slide({
           /* fallback to normal logic */
         }
       }
-      const objectUrl = await createObjectUrl(assetId).catch(() => null);
-      if (cancelled) {
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-        return;
-      }
-      if (objectUrl) {
-        revoked = objectUrl;
-        setUrl(objectUrl);
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        signals?.patch({ errorKind: "network" });
+        onMediaEvent({
+          type: "MEDIA_ERROR",
+          code: MEDIA_ERROR_CODES.MEDIA_LOAD_ERROR,
+          message: "Media unavailable offline",
+          recoverable: true,
+          generation,
+        });
         return;
       }
       if (assetUrl && /^https?:\/\//i.test(assetUrl)) {
@@ -706,7 +794,12 @@ function Slide({
         }
 
         if (assetChecksum) {
-          void putAssetBlob(assetId, blob, assetChecksum).catch(() => undefined);
+          void putCachedMedia({
+            assetId,
+            blob,
+            checksum: assetChecksum,
+            mimeType: asset?.mimeType || blob.type || undefined,
+          }).catch(() => undefined);
         }
         const blobUrl = URL.createObjectURL(blob);
         if (process.env.NODE_ENV === "development" && item.type === "VIDEO") {
@@ -780,6 +873,15 @@ function Slide({
   }
 
   if (item.type === "VIDEO" && url) {
+    // Cover while empty/paused so Chromium TV cannot paint its giant native Play glyph.
+    // When autoplay is blocked, the cover stays and accepts a user gesture (OK / tap).
+    const coverNativeChrome =
+      status === "LOADING" ||
+      status === "PAUSED" ||
+      status === "STOPPED" ||
+      playBlocked ||
+      (status === "PLAYING" && !elementPlaying);
+
     return (
       <div style={{ ...stageStyle, background: "#000" }} data-media-kind="video">
         <video
@@ -789,7 +891,10 @@ function Slide({
           style={fit}
           autoPlay
           playsInline
-          muted={muted}
+          controls={false}
+          controlsList="nodownload nofullscreen noremoteplayback"
+          disablePictureInPicture
+          muted={videoMutedAttr}
           preload="auto"
           loop={loop}
           ref={setMediaEl}
@@ -835,8 +940,17 @@ function Slide({
           }}
           onCanPlayThrough={() => logVideoDiag("canplaythrough")}
           onPlay={() => logVideoDiag("play")}
-          onPlaying={() => logVideoDiag("playing")}
-          onPause={() => logVideoDiag("pause")}
+          onPlaying={() => {
+            logVideoDiag("playing");
+            setElementPlaying(true);
+          }}
+          onPause={() => {
+            logVideoDiag("pause");
+            // User/controller pause: keep cover so the native glyph stays hidden.
+            if (status === "PAUSED" || status === "STOPPED") {
+              setElementPlaying(false);
+            }
+          }}
           onWaiting={() => logVideoDiag("waiting")}
           onStalled={() => logVideoDiag("stalled")}
           onSuspend={() => logVideoDiag("suspend")}
@@ -848,9 +962,60 @@ function Slide({
           }}
           onError={(e) => {
             logVideoDiag("error");
+            setElementPlaying(false);
             emitNativeError(e.currentTarget);
           }}
         />
+        {coverNativeChrome ? (
+          <button
+            type="button"
+            data-media-cover="video"
+            data-play-blocked={playBlocked ? "1" : "0"}
+            aria-label={
+              playBlocked
+                ? "Reprodução bloqueada — prima OK ou toque para continuar"
+                : status === "LOADING"
+                  ? "A carregar vídeo"
+                  : "Continuar reprodução"
+            }
+            onClick={() => {
+              // User activation: retry muted-first start on the same element.
+              signals?.requestEnableSound();
+              const el = localMediaRef.current;
+              if (el && (status === "PLAYING" || playBlocked)) {
+                startIfWanted(el);
+              } else if (status === "PAUSED" || status === "STOPPED") {
+                controller.dispatch({ type: "PLAY" });
+              }
+            }}
+            style={{
+              position: "absolute",
+              inset: 0,
+              zIndex: 2,
+              margin: 0,
+              padding: "max(2vh, 12px)",
+              border: "none",
+              borderRadius: 0,
+              background: "#000",
+              color: "rgba(255,255,255,0.72)",
+              font: "inherit",
+              fontSize: "clamp(0.95rem, 2.4vw, 1.25rem)",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              textAlign: "center",
+            }}
+          >
+            {playBlocked
+              ? "Reprodução bloqueada — prima OK / toque para continuar"
+              : status === "LOADING"
+                ? "A carregar…"
+                : status === "PAUSED" || status === "STOPPED"
+                  ? "Pausado — prima OK / toque para continuar"
+                  : null}
+          </button>
+        ) : null}
       </div>
     );
   }
@@ -870,17 +1035,26 @@ function Slide({
           durationMs={durationMs}
           status={status}
         />
-        {/* We use <video> instead of <audio> because modern browsers (Chromium, Safari) strictly block muted <audio> autoplay, which breaks the playlist loop. <video muted playsInline> is permitted to autoplay. */}
+        {/* We use <video> instead of <audio> because modern browsers (Chromium, Safari) strictly block muted <audio> autoplay, which breaks the playlist loop. <video muted playsInline> is permitted to autoplay. Keep it fully off-screen — even opacity:0.01 can trigger a native Play glyph on some TVs. */}
         <video
           key={url}
           src={url}
           autoPlay
-          muted={muted}
+          muted={muted || audioBlocked || status === "LOADING"}
           preload="auto"
           controls={false}
+          controlsList="nodownload nofullscreen noremoteplayback"
           playsInline
           loop={loop}
-          style={{ position: "absolute", width: 1, height: 1, opacity: 0.01, pointerEvents: "none" }}
+          style={{
+            position: "absolute",
+            left: -10000,
+            top: 0,
+            width: 1,
+            height: 1,
+            opacity: 0,
+            pointerEvents: "none",
+          }}
           aria-hidden
           ref={setMediaEl}
           onLoadedMetadata={(e) => {
@@ -970,6 +1144,9 @@ function Slide({
         width: "100%",
         height: "100%",
       }}
+      data-media-kind="text"
+      data-content-id={item.contentId}
+      data-content-title={item.title}
     >
       <p
         style={{
@@ -982,10 +1159,14 @@ function Slide({
           overflowWrap: "anywhere",
         }}
       >
-        VITRINE360
+        VITRINE360 · TEXTO
       </p>
-      <h1 style={textSlideTitleStyle}>{item.title}</h1>
-      {body ? <p style={textSlideBodyStyle}>{body}</p> : null}
+      <h1 style={textSlideTitleStyle}>{item.title || "Sem título"}</h1>
+      {body ? (
+        <p style={textSlideBodyStyle} data-content-body>
+          {body}
+        </p>
+      ) : null}
     </div>
   );
 }

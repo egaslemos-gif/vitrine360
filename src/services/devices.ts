@@ -82,7 +82,9 @@ export async function getOrCreateDefaultPlaylistId(
     status: "ACTIVE",
     payload: defaultVideoAsset
       ? "{}"
-      : JSON.stringify({ body: "Associe conteúdo para iniciar a apresentação." }),
+      : JSON.stringify({
+          body: "Mensagem de texto de demonstração. Edite a playlist para substituir este conteúdo.",
+        }),
     durationMs: 10000,
     tenantId,
   });
@@ -657,12 +659,16 @@ export async function rotateDeviceToken(params: {
 
 export async function recordHeartbeat(params: {
   deviceId: string;
+  tenantId?: string | null;
   playerVersion?: string;
   playlistId?: string;
   contentId?: string;
   playerState?: string;
   resolution?: string;
   sessionId?: string;
+  storageUsageBytes?: number | null;
+  storageQuotaBytes?: number | null;
+  onlineStatus?: boolean;
   playback?: Record<string, unknown>;
   runtimeState?: Record<string, unknown>;
   policy?: {
@@ -684,11 +690,28 @@ export async function recordHeartbeat(params: {
       lastSeenAt: now,
       softwareVersion: params.playerVersion ?? undefined,
       screenResolution: params.resolution ?? undefined,
+      storageUsageBytes:
+        typeof params.storageUsageBytes === "number"
+          ? Math.max(0, Math.round(params.storageUsageBytes))
+          : undefined,
+      storageQuotaBytes:
+        typeof params.storageQuotaBytes === "number"
+          ? Math.max(0, Math.round(params.storageQuotaBytes))
+          : undefined,
       playerState: JSON.stringify({
         playlistId: params.playlistId,
         contentId: params.contentId,
         state: params.playerState,
         runtime: "PASSIVE",
+        ...(typeof params.onlineStatus === "boolean"
+          ? { onlineStatus: params.onlineStatus }
+          : {}),
+        ...(typeof params.storageUsageBytes === "number"
+          ? { storageUsageBytes: params.storageUsageBytes }
+          : {}),
+        ...(typeof params.storageQuotaBytes === "number"
+          ? { storageQuotaBytes: params.storageQuotaBytes }
+          : {}),
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
         ...(params.playback ? { playback: params.playback } : {}),
         ...(params.runtimeState
@@ -702,6 +725,25 @@ export async function recordHeartbeat(params: {
       updatedAt: now,
     })
     .where(eq(devices.id, params.deviceId));
+
+  // Self-Healing (PRD v2.0 §4.5): resolve open offline alerts & evaluate storage quota
+  try {
+    const { evaluateStorageHealth, resolveOpenAlerts } = await import(
+      "@/services/device-alerts"
+    );
+    await resolveOpenAlerts(params.deviceId, ["OFFLINE_CRITICAL"]);
+    if (params.tenantId) {
+      await evaluateStorageHealth({
+        tenantId: params.tenantId,
+        deviceId: params.deviceId,
+        usageBytes: params.storageUsageBytes,
+        quotaBytes: params.storageQuotaBytes,
+      });
+    }
+  } catch {
+    /* non-fatal: alert engine must never block heartbeat ACK */
+  }
+
   return { ok: true, serverTime: now };
 }
 
@@ -855,6 +897,9 @@ export async function getDeviceObservability(
       manifestVersion: row.manifestVersion,
       lastSeenAt: row.lastSeenAt,
       currentPlaylistId: row.currentPlaylistId,
+      hardwareInfo: row.hardwareInfo ?? null,
+      storageUsageBytes: row.storageUsageBytes ?? null,
+      storageQuotaBytes: row.storageQuotaBytes ?? null,
     },
     presence,
     observability,
@@ -894,6 +939,22 @@ export async function assignPlaylistToDevice(
       updatedAt: now,
     })
     .where(eq(devices.id, deviceId));
+
+  if (device.status === "ACTIVE") {
+    try {
+      const { enqueueDeviceCommand } = await import("@/services/device-commands");
+      await enqueueDeviceCommand({
+        tenantId,
+        deviceId,
+        type: "FORCE_SYNC",
+        payload: {},
+        ttlMs: 30_000,
+        correlationId: `device-assign:${deviceId}:v${nextVersion}`,
+      });
+    } catch {
+      /* never fail assign if command inbox unavailable */
+    }
+  }
 
   await logActivity({
     userId,

@@ -141,7 +141,8 @@ function main(): void {
     });
     c.dispatch({ type: "RESTART" });
     assert.equal(c.getState().positionMs, 0);
-    assert.equal(c.getState().status, "LOADING");
+    // IMAGE soft-restart stays PLAYING (INC-20261017-001).
+    assert.equal(c.getState().status, "PLAYING");
   });
 
   test("RP02-009", "SEEK", () => {
@@ -328,7 +329,8 @@ function main(): void {
     c.dispatch({ type: "MEDIA_READY", durationMs: 4000, generation: gen });
     c.dispatch({ type: "MEDIA_ENDED", generation: gen });
     assert.equal(c.getState().currentItemIndex, 0);
-    assert.equal(c.getState().status, "LOADING");
+    // IMAGE ITEM-repeat soft-restart stays PLAYING (INC-20261017-001).
+    assert.equal(c.getState().status, "PLAYING");
   });
 
   test("RP02-023", "repeat none", () => {

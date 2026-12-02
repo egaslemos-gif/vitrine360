@@ -37,8 +37,17 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if ("directUploadSupported" in result && result.directUploadSupported === false) {
+      return jsonOk({
+        existing: false,
+        directUploadSupported: false,
+        storageProvider: result.storageProvider,
+      });
+    }
+
     return jsonOk({
       existing: false,
+      directUploadSupported: true,
       assetId: result.assetId,
       storageKey: result.storageKey,
       uploadUrl: result.uploadUrl,

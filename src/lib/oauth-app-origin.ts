@@ -69,6 +69,11 @@ function configuredAppOrigin(): string | null {
  * 1) Authorized request origin (e.g. TV alias)
  * 2) Authorized APP_URL / NEXT_PUBLIC_APP_URL (safe fallback)
  * Never returns an origin outside the allowlist (no insecure legacy passthrough).
+ *
+ * NOTE: Fallback (2) is safe for *constructing* redirect URIs in allowlisted
+ * contexts, but Google OAuth *start* must not use it when the browser is on a
+ * different host — the OAuth cookie would be set on the wrong domain.
+ * Use `canStartGoogleOAuthOnOrigin` before starting the authorize redirect.
  */
 export function appOriginFrom(requestOrigin: string): string {
   const request = stripTrailingSlash((requestOrigin || "").trim());
@@ -81,6 +86,27 @@ export function appOriginFrom(requestOrigin: string): string {
     return configured;
   }
   throw new Error("OAuth app origin is not configured or not allowlisted");
+}
+
+/**
+ * Strategy B — Google OAuth may start only when the browser origin is itself
+ * allowlisted, so Set-Cookie(v360_oauth) and redirect_uri share the same host.
+ *
+ * Rejects unique Preview URLs (and any other host) even if APP_URL would fall
+ * back to staging/TV: that fallback caused cross-host cookie loss → oauth_callback.
+ */
+export function canStartGoogleOAuthOnOrigin(requestOrigin: string): boolean {
+  const request = stripTrailingSlash((requestOrigin || "").trim());
+  if (!request || !isAuthorizedOAuthOrigin(request)) {
+    return false;
+  }
+  // Defense in depth: resolved callback origin must equal the request origin
+  // (authorized request never falls back, so this is an equality invariant).
+  try {
+    return appOriginFrom(request) === request;
+  } catch {
+    return false;
+  }
 }
 
 /**

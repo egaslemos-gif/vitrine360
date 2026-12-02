@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { SignJWT, importPKCS8 } from "jose";
-import type { MediaStorageProvider, StoredObject, StoredObjectBytes } from "./types";
+import type {
+  MediaStorageProvider,
+  ObjectHead,
+  StoredObject,
+  StoredObjectBytes,
+} from "./types";
 
 let tokenCache: { accessToken: string; expiresAt: number } | null = null;
 
@@ -19,9 +24,15 @@ async function getGoogleDriveToken(): Promise<string> {
   const alg = "RS256";
   const pkcs8 = await importPKCS8(privateKey, alg);
 
-  const jwt = await new SignJWT({
+    // Legacy service-account path — prefer drive.file when possible; full drive
+    // remains for SA folder management in single-tenant lab only.
+    const scope =
+      process.env.GOOGLE_DRIVE_SA_SCOPE?.trim() ||
+      "https://www.googleapis.com/auth/drive.file";
+
+    const jwt = await new SignJWT({
     iss: clientEmail,
-    scope: "https://www.googleapis.com/auth/drive",
+    scope,
     aud: "https://oauth2.googleapis.com/token",
   })
     .setProtectedHeader({ alg })
@@ -108,9 +119,9 @@ export class GoogleDriveProvider implements MediaStorageProvider {
     const fileMeta = await uploadRes.json();
     const fileId = fileMeta.id;
 
-    // 3. Grant Public Read Permission (ONLY IN STAGING)
-    // As per phase 4.5 requirement to allow Hisense to download directly
-    if (process.env.NODE_ENV !== "development" || process.env.STAGING === "true" || process.env.GOOGLE_DRIVE_PUBLIC_ACCESS === "true") {
+    // Public ACL is opt-in only (GOOGLE_DRIVE_PUBLIC_ACCESS=true). Tenant path
+    // never uses this provider; device proxy serves private bytes.
+    if (process.env.GOOGLE_DRIVE_PUBLIC_ACCESS === "true") {
       const permRes = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}/permissions`, {
         method: "POST",
         headers: {
@@ -139,8 +150,10 @@ export class GoogleDriveProvider implements MediaStorageProvider {
   }
 
   async getUrl(storageKey: string): Promise<string> {
-    // Return direct download link that supports HTTP Range
-    return `https://drive.google.com/uc?export=download&id=${storageKey}`;
+    if (process.env.GOOGLE_DRIVE_PUBLIC_ACCESS === "true") {
+      return `https://drive.google.com/uc?export=download&id=${storageKey}`;
+    }
+    return `/api/media/drive/${encodeURIComponent(storageKey)}`;
   }
 
   async getObject(storageKey: string): Promise<StoredObjectBytes> {
@@ -160,6 +173,45 @@ export class GoogleDriveProvider implements MediaStorageProvider {
       body: bytes,
       contentType: res.headers.get("content-type") || "application/octet-stream",
       contentLength: bytes.byteLength,
+    };
+  }
+
+  async getObjectRange(
+    storageKey: string,
+    start: number,
+    end: number,
+  ): Promise<Buffer> {
+    const token = await getGoogleDriveToken();
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(storageKey)}?alt=media`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Range: `bytes=${start}-${end}`,
+        },
+        cache: "no-store",
+      },
+    );
+    if (res.status !== 206 && res.status !== 200) {
+      throw new Error(`Drive range read failed (${res.status})`);
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+
+  async headObject(storageKey: string): Promise<ObjectHead> {
+    const token = await getGoogleDriveToken();
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(storageKey)}?fields=size,mimeType`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      },
+    );
+    if (!res.ok) throw new Error(`Drive headObject failed (${res.status})`);
+    const data = (await res.json()) as { size?: string; mimeType?: string };
+    return {
+      contentLength: data.size ? Number(data.size) : undefined,
+      contentType: data.mimeType,
     };
   }
 

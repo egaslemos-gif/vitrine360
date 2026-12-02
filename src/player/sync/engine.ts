@@ -2,14 +2,19 @@ import type { DeviceManifest } from "@/services/manifest";
 import {
   getConfig,
   getCurrentManifest,
-  hasAsset,
-  putAssetBlob,
   setMeta,
   cleanStaleAssets,
   prepareNextManifest,
   activateNextManifest,
   type LocalManifest,
 } from "@/player/cache/indexed-db";
+import {
+  canCacheMediaSize,
+  ensurePersistentStorage,
+  getStorageEstimate,
+  hasCachedMedia,
+  putCachedMedia,
+} from "@/player/cache/media-cache";
 import {
   assetsRequiringDownload,
   checksumMatches,
@@ -54,6 +59,9 @@ export async function sendHeartbeat(extra?: {
   playerState?: string;
   resolution?: string;
   sessionId?: string;
+  storageQuotaBytes?: number | null;
+  storageUsageBytes?: number | null;
+  onlineStatus?: boolean;
   /** Compact observed playback — never treated as command authority. */
   playback?: Record<string, unknown>;
   runtimeState?: Record<string, unknown>;
@@ -106,6 +114,11 @@ export async function sendHeartbeat(extra?: {
         /* ignore */
       }
     }
+    const storageEst = await getStorageEstimate().catch(() => ({
+      usageBytes: null,
+      quotaBytes: null,
+      availableBytes: null,
+    }));
     const res = await fetch("/api/device/heartbeat", {
       method: "POST",
       headers,
@@ -114,6 +127,13 @@ export async function sendHeartbeat(extra?: {
         playerVersion: PLAYER_VERSION,
         runtimeState: extra?.runtimeState ?? runtimeStateForHeartbeat(),
         observedAt: extra?.observedAt ?? new Date().toISOString(),
+        storageQuotaBytes:
+          extra?.storageQuotaBytes ?? storageEst.quotaBytes ?? undefined,
+        storageUsageBytes:
+          extra?.storageUsageBytes ?? storageEst.usageBytes ?? undefined,
+        onlineStatus:
+          extra?.onlineStatus ??
+          (typeof navigator !== "undefined" ? navigator.onLine : true),
         ...(policy ? { policy } : {}),
         ...(diagnostics ? { diagnostics } : {}),
         ...extra,
@@ -175,19 +195,19 @@ async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
 }
 
 /**
- * Download asset with device auth. Validates checksum when present.
- * Large files skip IndexedDB (stream from URL) to avoid OOM on mobile/TV
- * during playlist updates — playback still works via remote/presigned URL.
+ * Download asset with device auth, validate SHA-256 checksum, and persist into
+ * Cache API (`vitrine-media-cache-v1`) or IndexedDB fallback.
+ * Uses dynamic storage quota check instead of a hardcoded 12 MB ceiling so
+ * 1080p MP4 videos cache cleanly on Android TV Boxes with USB expanded storage.
  */
-const MAX_OFFLINE_CACHE_BYTES = 12 * 1024 * 1024;
-
 export async function downloadAsset(asset: {
   id: string;
   url: string;
   offlineUrl?: string;
   checksum: string;
+  mimeType?: string;
 }): Promise<{ cached: boolean; skipped?: boolean }> {
-  if (await hasAsset(asset.id, asset.checksum)) {
+  if (await hasCachedMedia(asset.id, asset.checksum)) {
     return { cached: true };
   }
 
@@ -205,13 +225,19 @@ export async function downloadAsset(asset: {
   if (!res.ok) throw new Error(`Failed download ${asset.id} (${res.status})`);
 
   const declared = Number(res.headers.get("content-length") || 0);
-  if (declared > MAX_OFFLINE_CACHE_BYTES) {
+  if (declared > 0 && !(await canCacheMediaSize(declared))) {
     return { cached: false, skipped: true };
   }
 
-  const blob = await res.blob();
-  if (blob.size > MAX_OFFLINE_CACHE_BYTES) {
+  let blob = await res.blob();
+  if (!(await canCacheMediaSize(blob.size))) {
     return { cached: false, skipped: true };
+  }
+
+  // Preserve explicit or declared MIME type (avoid application/octet-stream fallback)
+  const resolvedMime = asset.mimeType || res.headers.get("content-type");
+  if (resolvedMime && (!blob.type || blob.type === "application/octet-stream")) {
+    blob = new Blob([blob], { type: resolvedMime.split(";")[0].trim() });
   }
 
   const buffer = await blob.arrayBuffer();
@@ -221,7 +247,12 @@ export async function downloadAsset(asset: {
     throw new Error(`Checksum mismatch for ${asset.id}`);
   }
 
-  await putAssetBlob(asset.id, blob, asset.checksum);
+  await putCachedMedia({
+    assetId: asset.id,
+    blob,
+    checksum: asset.checksum,
+    mimeType: resolvedMime?.split(";")[0].trim() || blob.type || undefined,
+  });
   return { cached: true };
 }
 
@@ -231,6 +262,7 @@ type ManifestItem = {
     url: string;
     offlineUrl?: string;
     checksum: string;
+    mimeType?: string;
   }[];
   [key: string]: unknown;
 };
@@ -242,26 +274,31 @@ function playlistItemCount(manifest: LocalManifest | null) {
 }
 
 /**
- * Sync playlist: soft-activate for online playback first (smooth updates),
- * then best-effort offline cache. Never clears CURRENT on download failure.
+ * PRD Mestre v2.0 §4.3 — Atomic Swap sync cycle.
+ *
+ * When the screen already has a valid `CURRENT_MANIFEST` playing, downloads &
+ * SHA-256 validates all new assets in the background BEFORE promoting `NEXT_MANIFEST`
+ * (except for `EMERGENCY`, which promotes immediately).
+ * On first boot with an empty cache, allows soft-online fallback so the screen
+ * never stays blank while large assets finish caching.
  */
 export async function runSyncCycle(options?: {
   /** Test hook: abort after N successful downloads */
   abortAfterDownloads?: number;
-  /** When false, require full offline cache before activate (legacy strict). Default true. */
+  /** When false, require full offline cache before activate (strict atomic). */
   softOnlineActivate?: boolean;
 }): Promise<{
   activated: boolean;
   manifest: LocalManifest | null;
   error?: string;
 }> {
-  const softOnline = options?.softOnlineActivate !== false;
+  void ensurePersistentStorage();
   noteSyncState("SYNCING");
   const current = await getCurrentManifest();
+  const hasPlayingCurrent = playlistItemCount(current) > 0;
   // Empty cache must not look "up to date" at version 0 — that left the
   // player on "Aguardando playlist sincronizada" after pairing.
-  const clientVersion =
-    playlistItemCount(current) > 0 ? (current?.manifestVersion ?? -1) : -1;
+  const clientVersion = hasPlayingCurrent ? (current?.manifestVersion ?? -1) : -1;
   const delta = await fetchSync(clientVersion);
 
   // Offline / transport failure → keep last valid CURRENT
@@ -288,6 +325,13 @@ export async function runSyncCycle(options?: {
     return { activated: false, manifest: current, error: msg };
   }
 
+  const isEmergency = remote.effectivePlayback?.source === "EMERGENCY";
+  // Strict background download when CURRENT is already playing (unless caller forced soft or EMERGENCY)
+  const softOnline =
+    options?.softOnlineActivate !== undefined
+      ? options.softOnlineActivate
+      : !hasPlayingCurrent || isEmergency;
+
   const assets = rawItems.flatMap((i) => i.assets ?? []);
   const requiredIds = assets.map((a) => a.id);
 
@@ -305,9 +349,9 @@ export async function runSyncCycle(options?: {
   try {
     await prepareNextManifest(next);
 
-    // Soft promote first so /player keeps presenting while large assets cache.
+    // Promote immediately ONLY on first boot (empty screen) or EMERGENCY interrupt.
     let activatedManifest: LocalManifest | null = null;
-    if (softOnline) {
+    if (softOnline && (!hasPlayingCurrent || isEmergency)) {
       activatedManifest = await activateNextManifest({ allowIncomplete: true });
     }
 
@@ -320,12 +364,13 @@ export async function runSyncCycle(options?: {
     for (const asset of assets) {
       const key = `${asset.id}|${asset.checksum}`;
       if (presentSync.has(key)) continue;
-      presentSync.set(key, await hasAsset(asset.id, asset.checksum));
+      presentSync.set(key, await hasCachedMedia(asset.id, asset.checksum));
     }
 
     const queue = assetsRequiringDownload(assets, isPresent);
 
     let downloaded = 0;
+    let skippedByQuota = false;
     for (const asset of queue) {
       if (
         options?.abortAfterDownloads != null &&
@@ -338,15 +383,21 @@ export async function runSyncCycle(options?: {
         if (result.cached) {
           presentSync.set(`${asset.id}|${asset.checksum}`, true);
           downloaded++;
+        } else if (result.skipped) {
+          skippedByQuota = true;
         }
       } catch (err) {
+        if (!softOnline) {
+          // Strict atomic swap: abort promotion and preserve CURRENT_MANIFEST
+          throw err;
+        }
         console.warn("[v360-sync] asset cache skipped", asset.id, err);
       }
     }
 
     if (!activatedManifest) {
       activatedManifest = await activateNextManifest({
-        allowIncomplete: softOnline,
+        allowIncomplete: softOnline || skippedByQuota,
       });
     }
 
@@ -375,7 +426,6 @@ export async function runSyncCycle(options?: {
       msg,
     }).catch(() => undefined);
     noteSyncState("ERROR");
-    // Prefer whatever is already CURRENT (may be soft-activated).
     const kept = await getCurrentManifest().catch(() => current);
     return { activated: false, manifest: kept ?? current, error: msg };
   }

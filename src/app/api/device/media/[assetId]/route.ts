@@ -10,7 +10,11 @@ import {
   parseRangeHeader,
 } from "@/lib/http-range";
 import { authenticateDevice } from "@/services/devices";
-import { getMediaStorage, resolveMediaRoot, resolveUnderRoot } from "@/services/media";
+import {
+  resolveMediaRoot,
+  resolveMediaStorageForAsset,
+  resolveUnderRoot,
+} from "@/services/media";
 import type { MediaStorageProvider } from "@/services/media";
 
 /**
@@ -107,7 +111,25 @@ export async function GET(
   const contentType = asset.mimeType || "application/octet-stream";
 
   try {
-    const storage = getMediaStorage();
+    // Resolve by asset.storageProvider + tenant — never getMediaStorage() alone
+    // (global R2 would 404 Drive file ids → 502 → false "Unsupported media format").
+    let storage: MediaStorageProvider;
+    try {
+      storage = await resolveMediaStorageForAsset({
+        storageProvider: asset.storageProvider,
+        tenantId: asset.tenantId,
+        storageKey: asset.storageKey,
+      });
+    } catch (resolveErr) {
+      const message =
+        resolveErr instanceof Error ? resolveErr.message : String(resolveErr);
+      console.error("[device-media] provider resolve failed", {
+        assetId: decodedId,
+        storageProvider: asset.storageProvider,
+        message: message.slice(0, 200),
+      });
+      return jsonError("Media unavailable", 502);
+    }
 
     // ── Ranged / chunked path (preferred) ────────────────────────────────
     let total = Number(asset.fileSize) > 0 ? Number(asset.fileSize) : 0;
@@ -145,7 +167,8 @@ export async function GET(
           });
         }
 
-        // No Range header. Small object → single 200. Large object → stream in chunks.
+        // No Range header. Large object → streamed chunks; small → one ranged read as 200.
+        // (Missing small-object return previously fell through to Drive fail-closed 502.)
         if (total > MEDIA_RANGE_MAX_CHUNK) {
           return new Response(chunkedStream(storage, asset.storageKey, total), {
             status: 200,
@@ -156,6 +179,16 @@ export async function GET(
             },
           });
         }
+
+        const buf = await readSlice(storage, asset.storageKey, 0, total - 1);
+        return new Response(new Uint8Array(buf), {
+          status: 200,
+          headers: {
+            ...BASE_HEADERS,
+            "Content-Type": contentType,
+            "Content-Length": String(buf.byteLength),
+          },
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         console.error("[device-media] range read failed", {
@@ -163,11 +196,37 @@ export async function GET(
           storageProvider: asset.storageProvider,
           message: message.slice(0, 200),
         });
-        // fall through to the legacy whole-object path
+        // Drive / large remote: never fall through to full-buffer getObject (OOM risk).
+        if (
+          asset.storageProvider === "google_drive" ||
+          storage.name === "google_drive"
+        ) {
+          const { invalidateTenantDriveAccessCache } = await import(
+            "@/services/tenant-storage"
+          );
+          if (/auth failed \(401\)|auth failed \(403\)/i.test(message)) {
+            invalidateTenantDriveAccessCache(asset.tenantId);
+          }
+          return jsonError("Media unavailable", 502);
+        }
+        // fall through to legacy whole-object path for local/small providers only
       }
     }
 
-    // ── Legacy whole-object paths (small objects / providers without ranges) ──
+    // Drive without range capability / unknown size → fail closed (no full download)
+    if (
+      asset.storageProvider === "google_drive" ||
+      storage.name === "google_drive"
+    ) {
+      console.error("[device-media] drive requires ranged reads", {
+        assetId: decodedId,
+        total,
+        hasRange: typeof storage.getObjectRange === "function",
+      });
+      return jsonError("Media unavailable", 502);
+    }
+
+    // ── Legacy whole-object paths (local / small objects only) ──
     if (typeof storage.getObject === "function") {
       try {
         const obj = await storage.getObject(asset.storageKey);

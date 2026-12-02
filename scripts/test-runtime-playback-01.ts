@@ -249,7 +249,8 @@ function main(): void {
     });
     c.dispatch({ type: "RESTART" });
     assert.equal(c.getState().positionMs, 0);
-    assert.equal(c.getState().status, "LOADING");
+    // Timer slide soft-restart stays PLAYING (INC-20261017-001).
+    assert.equal(c.getState().status, "PLAYING");
   });
 
   // 015

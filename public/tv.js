@@ -364,8 +364,14 @@
     // -1 = no local manifest yet: guarantees the server sends the current
     // manifest on first sync even when the device manifestVersion is still 0.
     manifestVersion: -1,
+    playlistId: null,
+    scheduleId: null,
+    isEmergency: false,
+    currentSlideItem: null,
+    currentSlideStartedAt: 0,
     slideTimer: null,
     heartbeatTimer: null,
+    popTimer: null,
     syncTimer: null,
     onlineHandler: null,
     clockTimer: null,
@@ -376,11 +382,101 @@
     deviceCode: null,
   };
   var MANIFEST_KEY = "v360-tv-current-manifest";
+  var POP_QUEUE_KEY = "v360-tv-pop-queue";
+  var POP_QUEUE_MAX = 400;
+  var POP_BATCH_SIZE = 20;
+  var popFlushInFlight = false;
   var MEDIA_CACHE_NAME = "v360-tv-media-v1";
   var MEDIA_DB_NAME = "v360-tv-media-v1";
   var MEDIA_DB_STORE = "assets";
   var mediaObjectUrls = {};
   var emptyManifestRecoveryAttempted = false;
+
+  function genPopUuid() {
+    var tpl = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx";
+    return tpl.replace(/[xy]/g, function (c) {
+      var r = (Math.random() * 16) | 0;
+      var v = c === "x" ? r : (r & 3) | 8;
+      return v.toString(16);
+    });
+  }
+
+  function readPopQueue() {
+    try {
+      var raw = localStorage.getItem(POP_QUEUE_KEY);
+      if (!raw) return [];
+      var arr = JSON.parse(raw);
+      return arr && arr.length ? arr : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function writePopQueue(arr) {
+    try {
+      if (arr.length > POP_QUEUE_MAX) {
+        arr = arr.slice(arr.length - POP_QUEUE_MAX);
+      }
+      localStorage.setItem(POP_QUEUE_KEY, JSON.stringify(arr));
+    } catch (e) {
+      /* storage unavailable or full */
+    }
+  }
+
+  function enqueueTvPop(item, startedAtMs, status) {
+    if (!item || !item.contentId || !startedAtMs) return;
+    var endedMs = Date.now();
+    var durationMs = Math.max(0, endedMs - startedAtMs);
+    if (durationMs < 500) return;
+    var ev = {
+      eventUuid: genPopUuid(),
+      contentId: item.contentId,
+      playlistId: playState.playlistId || undefined,
+      scheduleId: playState.scheduleId || undefined,
+      startedAt: new Date(startedAtMs).toISOString(),
+      endedAt: new Date(endedMs).toISOString(),
+      durationMs: durationMs,
+      status: status || "COMPLETED",
+    };
+    var queue = readPopQueue();
+    queue.push(ev);
+    writePopQueue(queue);
+    if (queue.length >= POP_BATCH_SIZE) {
+      flushTvPopQueue();
+    }
+  }
+
+  function flushTvPopQueue() {
+    if (!playState.token || popFlushInFlight) return;
+    if (navigator.onLine === false) return;
+    var queue = readPopQueue();
+    if (!queue.length) return;
+    var batch = queue.slice(0, 50);
+    popFlushInFlight = true;
+    fetchPostAuth(
+      "/api/device/pop",
+      playState.token,
+      { events: batch },
+      12000
+    )
+      .then(function (data) {
+        popFlushInFlight = false;
+        var acks = (data && data.acknowledgedEventUuids) || [];
+        if (!acks.length) return;
+        var ackMap = {};
+        var i;
+        for (i = 0; i < acks.length; i++) ackMap[acks[i]] = true;
+        var remaining = [];
+        var latest = readPopQueue();
+        for (i = 0; i < latest.length; i++) {
+          if (!ackMap[latest[i].eventUuid]) remaining.push(latest[i]);
+        }
+        writePopQueue(remaining);
+      })
+      .catch(function () {
+        popFlushInFlight = false;
+      });
+  }
 
   function readCachedManifest() {
     try {
@@ -1791,6 +1887,15 @@
   }
 
   function advanceSlide() {
+    if (playState.currentSlideItem && playState.currentSlideStartedAt) {
+      enqueueTvPop(
+        playState.currentSlideItem,
+        playState.currentSlideStartedAt,
+        "COMPLETED"
+      );
+      playState.currentSlideItem = null;
+      playState.currentSlideStartedAt = 0;
+    }
     playState.shownHold = null;
     clearClockTimer();
     if (playState.slideTimer) { clearTimeout(playState.slideTimer); playState.slideTimer = null; }
@@ -1814,6 +1919,8 @@
     playState.generation += 1;
     var generation = playState.generation;
     var item = playState.items[playState.index];
+    playState.currentSlideItem = item;
+    playState.currentSlideStartedAt = Date.now();
     var previousSlides = document.getElementsByClassName("slide");
     if (item.type === "VIDEO") {
       showVideo(item, previousSlides.length === 0, generation);
@@ -1828,7 +1935,7 @@
     preloadNextVideo();
   }
 
-  function applyPlaylist(items) {
+  function applyPlaylist(items, forceImmediate) {
     if (!items || !items.length) return;
     var fingerprint = playlistFingerprint(items);
     var same = fingerprint === playState.fingerprint && playState.items.length;
@@ -1842,7 +1949,12 @@
     }
     playState.items = items;
     playState.fingerprint = fingerprint;
-    if (same) return;
+    if (same && !forceImmediate) return;
+    if (forceImmediate) {
+      playState.index = 0;
+      advanceSlide();
+      return;
+    }
     // Soft update: keep playing the same content when it still exists.
     var keep = -1;
     if (prevId) {
@@ -1890,16 +2002,27 @@
         }
         var manifest = data.manifest;
         playState.manifestVersion = manifest.manifestVersion || 0;
+        var isEmergency = !!(manifest.emergency && manifest.emergency.active);
+        var prevEmergency = playState.isEmergency;
+        playState.isEmergency = isEmergency;
+        playState.playlistId =
+          manifest.playlist && manifest.playlist.id
+            ? manifest.playlist.id
+            : null;
+        playState.scheduleId =
+          manifest.activeSchedule && manifest.activeSchedule.id
+            ? manifest.activeSchedule.id
+            : null;
 
         var playlist = manifest.playlist;
         if (playlist && playlist.items && playlist.items.length) {
           writeCachedManifest(manifest);
           // Play remote URLs immediately (Sraf freezes if we block on IDB/Cache).
-          // Background prepareItems swaps in local blob/cache URLs when ready;
-          // fingerprint ignores URL so same content does not restart the slideshow.
-          applyPlaylist(playlist.items);
+          // Emergency interrupts immediately; normal updates preserve current slide.
+          var forceNow = isEmergency || prevEmergency !== isEmergency;
+          applyPlaylist(playlist.items, forceNow);
           prepareItems(playlist.items).then(function (prepared) {
-            applyPlaylist(prepared);
+            applyPlaylist(prepared, false);
           }).catch(function () { /* keep remote URLs */ });
         } else {
           // Keep any previously cached playlist when the server temporarily
@@ -1924,26 +2047,49 @@
     var currentItem = playState.items.length
       ? playState.items[(playState.index - 1 + playState.items.length) % playState.items.length]
       : null;
-    fetchPostAuth(
-      "/api/device/heartbeat",
-      playState.token,
-      {
+
+    function sendBeat(usageBytes, quotaBytes) {
+      var payload = {
         timestamp: new Date().toISOString(),
         playerVersion: VERSION,
         playerState: playState.items.length ? "PLAYING" : "IDLE",
         contentId: currentItem ? currentItem.contentId : undefined,
         resolution: window.innerWidth + "x" + window.innerHeight,
-      },
-      10000
-    )
-      .then(function (data) {
-        if (data && data.manifestVersion > playState.manifestVersion) {
-          doSync();
-        }
-      })
-      .catch(function () {
-        /* silent */
-      });
+        onlineStatus: navigator.onLine === false ? "OFFLINE" : "ONLINE",
+      };
+      if (typeof usageBytes === "number") payload.storageUsageBytes = usageBytes;
+      if (typeof quotaBytes === "number") payload.storageQuotaBytes = quotaBytes;
+      fetchPostAuth(
+        "/api/device/heartbeat",
+        playState.token,
+        payload,
+        10000
+      )
+        .then(function (data) {
+          if (data && data.manifestVersion > playState.manifestVersion) {
+            doSync();
+          }
+        })
+        .catch(function () {
+          /* silent */
+        });
+    }
+
+    if (navigator.storage && navigator.storage.estimate) {
+      navigator.storage
+        .estimate()
+        .then(function (est) {
+          sendBeat(
+            est && typeof est.usage === "number" ? est.usage : undefined,
+            est && typeof est.quota === "number" ? est.quota : undefined
+          );
+        })
+        .catch(function () {
+          sendBeat(undefined, undefined);
+        });
+    } else {
+      sendBeat(undefined, undefined);
+    }
   }
 
   /* ── Playback entry point ────────────────────────────── */
@@ -2025,9 +2171,15 @@
     var cached = readCachedManifest();
     if (cached && cached.playlist && cached.playlist.items && cached.playlist.items.length) {
       playState.manifestVersion = cached.manifestVersion || 0;
-      applyPlaylist(cached.playlist.items);
+      playState.playlistId = cached.playlist.id || null;
+      playState.scheduleId =
+        cached.activeSchedule && cached.activeSchedule.id
+          ? cached.activeSchedule.id
+          : null;
+      playState.isEmergency = !!(cached.emergency && cached.emergency.active);
+      applyPlaylist(cached.playlist.items, false);
       prepareItems(cached.playlist.items).then(function (prepared) {
-        applyPlaylist(prepared);
+        applyPlaylist(prepared, false);
       }).catch(function () { /* keep cached remote URLs */ });
     }
 
@@ -2035,6 +2187,7 @@
     doSync();
     playState.onlineHandler = function () {
       doSync();
+      flushTvPopQueue();
     };
     window.addEventListener("online", playState.onlineHandler);
 
@@ -2046,8 +2199,13 @@
     if (playState.heartbeatTimer) clearInterval(playState.heartbeatTimer);
     playState.heartbeatTimer = setInterval(doHeartbeat, 30000);
 
-    // First heartbeat after 3s
+    // Proof of Play batch flush every 2 minutes
+    if (playState.popTimer) clearInterval(playState.popTimer);
+    playState.popTimer = setInterval(flushTvPopQueue, 120000);
+
+    // First heartbeat after 3s + initial PoP flush after 8s
     setTimeout(doHeartbeat, 3000);
+    setTimeout(flushTvPopQueue, 8000);
 
     armDefaultFullscreen();
   }

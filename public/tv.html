@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
     <meta http-equiv="Pragma" content="no-cache" />
-    <title>Vitrine360 Player (Smart TV)</title>
+    <title>VitrineDisplay 360 Player (Smart TV)</title>
     <style>
       html,
       body {
@@ -95,7 +95,7 @@
     <script>
       if (navigator.serviceWorker) {
         navigator.serviceWorker
-          .register("/tv-sw.js?v=058")
+          .register("/tv-sw.js?v=059")
           .then(function (registration) {
             if (navigator.onLine && registration.update) {
               registration.update();
@@ -106,6 +106,6 @@
           });
       }
     </script>
-    <script src="/tv.js?v=058"></script>
+    <script src="/tv.js?v=059"></script>
   </body>
 </html>

@@ -22,6 +22,7 @@ export function ScheduleForm({
   const [startTime, setStartTime] = useState("08:00");
   const [endTime, setEndTime] = useState("12:00");
   const [priority, setPriority] = useState("NORMAL");
+  const [weightRatio, setWeightRatio] = useState(1);
   const [daysOfWeek, setDaysOfWeek] = useState<number[]>([1, 2, 3, 4, 5]);
 
   const [targetType, setTargetType] = useState<"ALL" | "GROUP" | "DEVICE">(
@@ -57,6 +58,7 @@ export function ScheduleForm({
           endTime,
           daysOfWeek,
           priority,
+          weightRatio,
           targets: [
             {
               targetType,
@@ -127,10 +129,29 @@ export function ScheduleForm({
               <option value="NORMAL">NORMAL</option>
               <option value="HIGH">HIGH</option>
             </select>
-            <p className="text-xs text-[var(--color-muted-foreground)]">
-              EMERGENCY (conteúdo interrupt) disponível via API com contentId.
-            </p>
           </div>
+          <div className="space-y-2 sm:col-span-2">
+            <Label>Peso de Intercalação Híbrida (Slot Ratio)</Label>
+            <div className="flex items-center gap-3">
+              <Input
+                type="number"
+                min={1}
+                max={20}
+                value={weightRatio}
+                onChange={(e) =>
+                  setWeightRatio(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
+                }
+                disabled={busy}
+                className="w-28"
+              />
+              <p className="text-xs text-[var(--color-muted-foreground)]">
+                Quando múltiplos agendamentos têm a mesma prioridade (ex.: Institucional peso 3 + Comercial peso 1), o ecrã intercala automaticamente 3:1 (75% / 25%).
+              </p>
+            </div>
+          </div>
+          <p className="text-xs text-[var(--color-muted-foreground)] sm:col-span-2">
+            Precisa interromper os ecrãs imediatamente? Use o modo <strong>Aviso / Emergência</strong> em Media → Publicação Rápida.
+          </p>
 
           <div className="space-y-2 sm:col-span-2">
             <Label>Para Quem (Target)</Label>

@@ -16,6 +16,11 @@ import {
   verifyGoogleIdToken,
 } from "@/lib/google-oauth";
 import { loginWithGoogleClaims } from "@/services/google-identity";
+import { AUTHORIZED_PUBLIC_OAUTH_ORIGINS } from "@/lib/oauth-app-origin";
+
+const PUBLIC_OAUTH_HOSTS = new Set(
+  AUTHORIZED_PUBLIC_OAUTH_ORIGINS.map((origin) => new URL(origin).hostname),
+);
 
 function fail(req: NextRequest, code: string) {
   const response = NextResponse.redirect(
@@ -42,7 +47,24 @@ export async function GET(req: NextRequest) {
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
   const cookie = req.cookies.get(OAUTH_COOKIE)?.value;
-  if (!code || !state || !cookie) return fail(req, "oauth_callback");
+  if (!code || !state || !cookie) {
+    const hostname = url.hostname.toLowerCase();
+    const entry: {
+      event: "oauth_callback_rejected";
+      has_code: boolean;
+      has_state: boolean;
+      has_oauth_cookie: boolean;
+      host?: string;
+    } = {
+      event: "oauth_callback_rejected",
+      has_code: Boolean(code),
+      has_state: Boolean(state),
+      has_oauth_cookie: Boolean(cookie),
+    };
+    if (PUBLIC_OAUTH_HOSTS.has(hostname)) entry.host = hostname;
+    console.info(JSON.stringify(entry));
+    return fail(req, "oauth_callback");
+  }
   const transaction = await readOAuthCookie(cookie);
   if (!transaction || transaction.state !== state) return fail(req, "oauth_state");
 

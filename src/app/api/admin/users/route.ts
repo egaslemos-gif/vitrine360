@@ -12,6 +12,7 @@ import {
   listWorkspaceMembers,
   MembershipError,
   removeMember,
+  setMemberAllowedGroups,
   setMemberStatus,
 } from "@/services/members";
 
@@ -30,6 +31,7 @@ const createSchema = z.object({
   name: z.string().min(1).max(120),
   password: z.string().min(8).max(200),
   role: z.enum(USER_ROLES),
+  allowedGroupIds: z.array(z.string().uuid()).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -55,6 +57,14 @@ export async function POST(req: NextRequest) {
       role: body.role,
       status: "ACTIVE",
     });
+    if (body.allowedGroupIds && body.allowedGroupIds.length > 0) {
+      await setMemberAllowedGroups({
+        operatorId: session.id,
+        tenantId: session.activeTenantId,
+        targetUserId: id,
+        allowedGroupIds: body.allowedGroupIds,
+      });
+    }
     await logActivity({
       userId: session.id,
       tenantId: session.activeTenantId,
@@ -74,6 +84,11 @@ const patchSchema = z.discriminatedUnion("action", [
     action: z.literal("role"),
     id: z.string().uuid(),
     role: z.enum(USER_ROLES),
+  }),
+  z.object({
+    action: z.literal("groups"),
+    id: z.string().uuid(),
+    allowedGroupIds: z.array(z.string().uuid()),
   }),
   z.object({
     action: z.literal("suspend"),
@@ -101,6 +116,13 @@ export async function PATCH(req: NextRequest) {
           tenantId: session.activeTenantId,
           targetUserId: body.id,
           role: body.role,
+        });
+      } else if (body.action === "groups") {
+        await setMemberAllowedGroups({
+          operatorId: session.id,
+          tenantId: session.activeTenantId,
+          targetUserId: body.id,
+          allowedGroupIds: body.allowedGroupIds,
         });
       } else if (body.action === "suspend") {
         await setMemberStatus({

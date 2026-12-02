@@ -12,9 +12,15 @@ import {
 import { runSyncCycle, sendHeartbeat, PLAYER_VERSION } from "@/player/sync/engine";
 import {
   DisplayEngine,
+  type CompletedPlaybackRecord,
   type DisplayEngineHandle,
   type PlaybackItem,
 } from "@/player/playback/display-engine";
+import {
+  flushProofOfPlayQueue,
+  POP_FLUSH_INTERVAL_MS,
+  recordProofOfPlay,
+} from "@/player/session/pop-reporter";
 import { PlaybackChrome } from "@/player/playback/playback-chrome";
 import {
   createInitialPlaybackState,
@@ -140,6 +146,9 @@ export function PlayerApp() {
   const refreshingPairRef = useRef(false);
   const [items, setItems] = useState<PlaybackItem[]>([]);
   const [manifestVersion, setManifestVersion] = useState(0);
+  const [activePlaylistId, setActivePlaylistId] = useState<string>("device-playlist");
+  const [activeScheduleId, setActiveScheduleId] = useState<string | null>(null);
+  const [isEmergency, setIsEmergency] = useState(false);
   const [currentContentId, setCurrentContentId] = useState<string | undefined>();
   const [diag, setDiag] = useState(false);
   const [playbackState, setPlaybackState] = useState<PlaybackState>(() =>
@@ -154,6 +163,25 @@ export function PlayerApp() {
       engineRef.current?.getState() ?? createInitialPlaybackState(0),
     );
   }, []);
+  const onEngineItemChange = useCallback((item: PlaybackItem | null) => {
+    setCurrentContentId(item?.contentId);
+  }, []);
+  const onEnginePlaybackStateChange = useCallback((pb: PlaybackState) => {
+    setPlaybackState(pb);
+    try {
+      updateRuntimeState({
+        currentContentId: pb.currentContentId,
+        isPlaying: pb.status === "PLAYING",
+      });
+    } catch {
+      /* observational — RuntimeState is not playback SoT */
+    }
+    try {
+      getPlayerSessionStore().observePlayback(pb);
+    } catch {
+      /* observational — never block playback */
+    }
+  }, []);
   const [bootKey, setBootKey] = useState(0);
   const [bootHint, setBootHint] = useState("A iniciar…");
   const [bootSec, setBootSec] = useState(0);
@@ -161,35 +189,52 @@ export function PlayerApp() {
 
   const playlistKeyRef = useRef("");
 
-  const publishItems = useCallback((next: PlaybackItem[], version: number) => {
-    const key = `${version}|${next
-      .map((item) =>
-        [
-          item.playlistItemId,
-          item.contentId,
-          item.durationMs,
-          item.type,
-          item.fitMode ?? "",
-          item.transition,
-          item.assets?.[0]?.id ?? "",
-        ].join(":"),
-      )
-      .join("|")}`;
-    if (key === playlistKeyRef.current) return next.length > 0;
-    playlistKeyRef.current = key;
-    setItems(next);
-    setManifestVersion(version);
-    try {
-      updateRuntimeState({
-        currentManifestVersion: version,
-        isPlaying: next.length > 0,
-        currentContentId: next[0]?.contentId ?? null,
-      });
-    } catch {
-      /* observational */
-    }
-    return next.length > 0;
-  }, []);
+  const publishItems = useCallback(
+    (
+      next: PlaybackItem[],
+      version: number,
+      meta?: {
+        playlistId?: string | null;
+        scheduleId?: string | null;
+        isEmergency?: boolean;
+      },
+    ) => {
+      const playlistIdVal = meta?.playlistId || "device-playlist";
+      const emergencyVal = Boolean(meta?.isEmergency);
+      const scheduleIdVal = meta?.scheduleId ?? null;
+      const key = `${version}|${playlistIdVal}|${emergencyVal ? "E" : "N"}|${next
+        .map((item) =>
+          [
+            item.playlistItemId,
+            item.contentId,
+            item.durationMs,
+            item.type,
+            item.fitMode ?? "",
+            item.transition,
+            item.assets?.[0]?.id ?? "",
+          ].join(":"),
+        )
+        .join("|")}`;
+      if (key === playlistKeyRef.current) return next.length > 0;
+      playlistKeyRef.current = key;
+      setItems(next);
+      setManifestVersion(version);
+      setActivePlaylistId(playlistIdVal);
+      setActiveScheduleId(scheduleIdVal);
+      setIsEmergency(emergencyVal);
+      try {
+        updateRuntimeState({
+          currentManifestVersion: version,
+          isPlaying: next.length > 0,
+          currentContentId: next[0]?.contentId ?? null,
+        });
+      } catch {
+        /* observational */
+      }
+      return next.length > 0;
+    },
+    [],
+  );
 
   const loadFromCache = useCallback(async () => {
     try {
@@ -206,13 +251,21 @@ export function PlayerApp() {
           playlistKeyRef.current = "";
           setItems([]);
           setManifestVersion(manifest?.manifestVersion ?? 0);
+          setActivePlaylistId("device-playlist");
+          setActiveScheduleId(null);
+          setIsEmergency(false);
         }
         return;
       }
       const playlist = manifest.playlist as {
+        id?: string;
         items?: PlaybackItem[];
       };
-      publishItems(playlist.items ?? [], manifest.manifestVersion);
+      publishItems(playlist.items ?? [], manifest.manifestVersion, {
+        playlistId: playlist.id ?? null,
+        scheduleId: manifest.effectivePlayback?.scheduleId ?? null,
+        isEmergency: manifest.effectivePlayback?.source === "EMERGENCY",
+      });
     } catch {
       /* keep previous items on transient cache errors */
     }
@@ -221,8 +274,15 @@ export function PlayerApp() {
   const applyManifest = useCallback(
     (manifest: Awaited<ReturnType<typeof getCurrentManifest>>) => {
       if (!manifest?.playlist) return false;
-      const playlist = manifest.playlist as { items?: PlaybackItem[] };
-      return publishItems(playlist.items ?? [], manifest.manifestVersion);
+      const playlist = manifest.playlist as {
+        id?: string;
+        items?: PlaybackItem[];
+      };
+      return publishItems(playlist.items ?? [], manifest.manifestVersion, {
+        playlistId: playlist.id ?? null,
+        scheduleId: manifest.effectivePlayback?.scheduleId ?? null,
+        isEmergency: manifest.effectivePlayback?.source === "EMERGENCY",
+      });
     },
     [publishItems],
   );
@@ -637,7 +697,11 @@ export function PlayerApp() {
         }
       });
     }, itemsRef.current.length > 0 ? 20_000 : 10_000);
+    const popFlush = window.setInterval(() => {
+      void flushProofOfPlayQueue();
+    }, POP_FLUSH_INTERVAL_MS);
     const onOnline = () => {
+      void flushProofOfPlayQueue();
       void syncAndShow().catch((e) => {
         if (e instanceof Error && e.message === "UNAUTHORIZED") {
           void saveConfig(null);
@@ -651,6 +715,7 @@ export function PlayerApp() {
     return () => {
       window.clearInterval(beat);
       window.clearInterval(sync);
+      window.clearInterval(popFlush);
       window.removeEventListener("online", onOnline);
     };
   }, [phase, syncAndShow]);
@@ -701,6 +766,16 @@ export function PlayerApp() {
               role: "OPERATOR",
             },
             idempotency,
+            onForceSync: () => {
+              void syncAndShow().catch((e) => {
+                if (e instanceof Error && e.message === "UNAUTHORIZED") {
+                  void saveConfig(null);
+                  setPhase("boot");
+                  setBootHint("Sessão expirada — a reemparelhar…");
+                  setBootKey((k) => k + 1);
+                }
+              });
+            },
           });
           return d.dispatch(command);
         },
@@ -712,7 +787,7 @@ export function PlayerApp() {
 
     poller.start();
     return () => poller.stop();
-  }, [phase, deviceId]);
+  }, [phase, deviceId, syncAndShow]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -871,6 +946,36 @@ export function PlayerApp() {
     );
   }
 
+  const onEngineItemCompleted = useCallback(
+    (rec: CompletedPlaybackRecord) => {
+      const session = getPlayerSessionStore().getSession();
+      const firstAsset = rec.item.assets?.[0];
+      const validPlaylistId =
+        rec.playlistId &&
+        rec.playlistId !== "device-playlist" &&
+        !rec.playlistId.startsWith("emergency-")
+          ? rec.playlistId
+          : null;
+      void recordProofOfPlay({
+        contentId: rec.item.contentId || null,
+        playlistId: validPlaylistId,
+        playlistItemId: rec.item.playlistItemId || null,
+        scheduleId: activeScheduleId,
+        mediaAssetId: firstAsset?.id ?? null,
+        startedAtMs: rec.startedAtMs,
+        endedAtMs: rec.endedAtMs,
+        expectedDurationMs: rec.expectedDurationMs,
+        status: rec.status,
+        errorCode: rec.errorCode ?? null,
+        manifestVersion: rec.manifestVersion,
+        playerVersion: PLAYER_VERSION,
+        sessionId: session?.sessionId ?? null,
+        checksum: firstAsset?.checksum ?? null,
+      });
+    },
+    [activeScheduleId],
+  );
+
   return (
     <div
       style={{
@@ -886,27 +991,12 @@ export function PlayerApp() {
           <DisplayEngine
             ref={engineRef}
             items={items}
-            playlistId="device-playlist"
+            playlistId={activePlaylistId}
             manifestVersion={manifestVersion}
-            onItemChange={(item) => {
-              setCurrentContentId(item?.contentId);
-            }}
-            onPlaybackStateChange={(pb) => {
-              setPlaybackState(pb);
-              try {
-                updateRuntimeState({
-                  currentContentId: pb.currentContentId,
-                  isPlaying: pb.status === "PLAYING",
-                });
-              } catch {
-                /* observational — RuntimeState is not playback SoT */
-              }
-              try {
-                getPlayerSessionStore().observePlayback(pb);
-              } catch {
-                /* observational — never block playback */
-              }
-            }}
+            isEmergency={isEmergency}
+            onItemChange={onEngineItemChange}
+            onPlaybackStateChange={onEnginePlaybackStateChange}
+            onItemCompleted={onEngineItemCompleted}
           />
         );
         if (fragileTv) return engine;

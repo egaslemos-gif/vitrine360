@@ -236,10 +236,12 @@ export function resolveEffectiveDuration({
 
 /** Resolve presentation duration for an item; null = natural / unknown. */
 export function resolveItemDurationMs(item: PlaybackPlaylistItem): number | null {
+  const raw = Number(item.durationMs);
+  const safe = Number.isFinite(raw) ? raw : 0;
   const result = resolveEffectiveDuration({
     mediaType: item.type,
-    contentDurationMs: item.durationMs,
-    playlistOverrideMs: item.durationMs,
+    contentDurationMs: safe,
+    playlistOverrideMs: safe,
   });
   return result.durationMs;
 }

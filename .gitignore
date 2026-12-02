@@ -51,3 +51,4 @@ local.db
 .tmp-chrome/
 .tmp-ui.xml
 *.apk
+/scratch

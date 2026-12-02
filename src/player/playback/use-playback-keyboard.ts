@@ -17,7 +17,11 @@
 
 import { useEffect, useRef } from "react";
 import type { PlaybackAction, PlaybackState } from "@/domain/playback-state";
-import { isEditableTarget } from "@/player/playback/control-availability";
+import {
+  isEditableTarget,
+  isExperienceContentType,
+  resolveControlAvailability,
+} from "@/player/playback/control-availability";
 import { getFullscreenController } from "@/player/runtime/fullscreen";
 
 export type PlaybackKeyboardOptions = {
@@ -72,12 +76,16 @@ export function usePlaybackKeyboard(opts: PlaybackKeyboardOptions): void {
       if (onControl && (key === " " || key === "Spacebar" || key === "Enter")) return;
       if (onControl && target?.closest("[role=slider], input") != null && key.startsWith("Arrow")) return;
 
-      const hasKnownDuration = st.durationMs != null && st.durationMs > 0;
-      const canSeek =
-        hasKnownDuration &&
-        (st.currentContentType === "VIDEO" || st.currentContentType === "AUDIO");
+      // Single contract with the on-screen controls — never enable seek/volume
+      // shortcuts for TEXT/IMAGE/CLOCK while hiding those widgets in the chrome.
+      const avail = resolveControlAvailability(st);
+      const canSeek = avail.SEEK.enabled;
+      const canVolume = avail.VOLUME.enabled;
+      const canMute = avail.MUTE.enabled;
+      const canPlayPause = avail.PLAY_PAUSE.enabled;
+      const canStop = avail.STOP.enabled;
 
-      const isExperience = st.currentContentType === "EXPERIENCE";
+      const isExperience = isExperienceContentType(st.currentContentType);
       if (
         isExperience &&
         (key === " " || key === "Spacebar" || key === "MediaPlayPause" || key === "MediaStop" ||
@@ -90,6 +98,7 @@ export function usePlaybackKeyboard(opts: PlaybackKeyboardOptions): void {
       }
 
       if (key === " " || key === "Spacebar" || key === "MediaPlayPause") {
+        if (!canPlayPause) return;
         ev.preventDefault();
         show();
         if (st.status === "PLAYING") send({ type: "PAUSE" });
@@ -97,18 +106,21 @@ export function usePlaybackKeyboard(opts: PlaybackKeyboardOptions): void {
         return;
       }
       if (ev.keyCode === TV_KEY.PLAY) {
+        if (!canPlayPause) return;
         ev.preventDefault();
         show();
         send({ type: "PLAY" });
         return;
       }
       if (ev.keyCode === TV_KEY.PAUSE) {
+        if (!canPlayPause) return;
         ev.preventDefault();
         show();
         send({ type: "PAUSE" });
         return;
       }
       if (key === "MediaStop" || ev.keyCode === TV_KEY.STOP) {
+        if (!canStop) return;
         ev.preventDefault();
         show();
         send({ type: "STOP" });
@@ -150,31 +162,38 @@ export function usePlaybackKeyboard(opts: PlaybackKeyboardOptions): void {
         return;
       }
       if (key === "ArrowUp") {
+        if (!canVolume && !canMute) return;
         ev.preventDefault();
         show();
-        if (st.muted) send({ type: "SET_MUTED", muted: false });
-        send({ type: "SET_VOLUME", volume: Math.min(1, st.volume + 0.05) });
+        if (canMute && st.muted) send({ type: "SET_MUTED", muted: false });
+        if (canVolume) {
+          send({ type: "SET_VOLUME", volume: Math.min(1, st.volume + 0.05) });
+        }
         return;
       }
       if (key === "ArrowDown") {
+        if (!canVolume) return;
         ev.preventDefault();
         show();
         send({ type: "SET_VOLUME", volume: Math.max(0, st.volume - 0.05) });
         return;
       }
       if (key === "Home") {
+        if (!canSeek) return;
         ev.preventDefault();
         show();
         send({ type: "SEEK", positionMs: 0 });
         return;
       }
       if (key === "End" && st.durationMs != null) {
+        if (!canSeek) return;
         ev.preventDefault();
         show();
         send({ type: "SEEK", positionMs: st.durationMs });
         return;
       }
       if (key === "m" || key === "M") {
+        if (!canMute) return;
         ev.preventDefault();
         show();
         send({ type: "SET_MUTED", muted: !st.muted });

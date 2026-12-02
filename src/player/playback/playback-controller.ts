@@ -23,6 +23,7 @@ import {
   type PlaybackStatus,
   type RepeatMode,
 } from "@/domain/playback-state";
+import { usesNativeMediaEnded } from "@/domain/playback-timing";
 
 export type PlaybackListener = (state: PlaybackState) => void;
 
@@ -373,6 +374,27 @@ export class PlaybackController {
     }
 
     if (byContent >= 0) {
+      const item = items[byContent]!;
+      // Already presenting this content — remap metadata only (no generation bump).
+      // Prevents fade/timer reset when SYNC runs without a playlistItemId match
+      // (e.g. preferContentId path) while the slide is still the same.
+      if (
+        byContent === this.state.currentItemIndex &&
+        item.contentId === this.state.currentContentId &&
+        (this.state.status === "PLAYING" ||
+          this.state.status === "PAUSED" ||
+          this.state.status === "LOADING")
+      ) {
+        this.commit({
+          playlistId,
+          manifestVersion,
+          currentItemIndex: byContent,
+          currentContentId: item.contentId,
+          currentContentType: parseContentType(item.type),
+          currentPlaylistItemId: item.playlistItemId,
+        });
+        return;
+      }
       const wasStoppedOrEnded =
         this.state.status === "STOPPED" || this.state.status === "ENDED";
       this.applyItemAt(byContent, {
@@ -407,7 +429,11 @@ export class PlaybackController {
     if (
       this.state.status === "STOPPED" ||
       this.state.status === "IDLE" ||
-      this.state.status === "ENDED"
+      this.state.status === "ENDED" ||
+      // Spurious MEDIA_LOADING while already presenting must not tear down the
+      // presentation timer (PLAYING→LOADING→opacity flicker / slide remount).
+      this.state.status === "PLAYING" ||
+      this.state.status === "PAUSED"
     ) {
       return;
     }
@@ -517,8 +543,37 @@ export class PlaybackController {
 
   // ── Internals ────────────────────────────────────────────────────────
 
+  /**
+   * Same-item restart without parking on LOADING.
+   *
+   * NEXT/PREVIOUS wrap and ITEM repeat remount timer slides through LOADING+generation.
+   * If MEDIA_READY is delayed or dropped after that remount, the chrome stays on
+   * "A carregar…" (INC-20261017-001). Timer slides (TEXT/IMAGE/…) are already local —
+   * reset position, bump generation (timer owner), keep PLAYING.
+   * Native-ended AV still uses the LOADING remount path.
+   */
+  private softRestartCurrentItem(): boolean {
+    if (this.items.length === 0) return false;
+    const item = this.items[this.state.currentItemIndex];
+    if (!item) return false;
+    if (this.state.currentContentId !== item.contentId) return false;
+    const s = this.state.status;
+    if (s !== "PLAYING" && s !== "PAUSED") return false;
+    if (usesNativeMediaEnded(item)) return false;
+    const durationMs = resolveItemDurationMs(item);
+    this.commit({
+      status: "PLAYING",
+      positionMs: 0,
+      durationMs,
+      error: null,
+      generation: this.state.generation + 1,
+    });
+    return true;
+  }
+
   private beginCurrentItem(opts: { resetPosition: boolean }): void {
     if (this.items.length === 0) return;
+    if (opts.resetPosition && this.softRestartCurrentItem()) return;
     this.applyItemAt(this.state.currentItemIndex, {
       resetPosition: opts.resetPosition,
       status: "LOADING",
@@ -530,7 +585,15 @@ export class PlaybackController {
     opts: { resetPosition: boolean },
   ): void {
     if (this.items.length === 0) return;
-    const safe = ((index % this.items.length) + this.items.length) % this.items.length;
+    const safe =
+      ((index % this.items.length) + this.items.length) % this.items.length;
+    if (
+      opts.resetPosition &&
+      safe === this.state.currentItemIndex &&
+      this.softRestartCurrentItem()
+    ) {
+      return;
+    }
     this.applyItemAt(safe, {
       resetPosition: opts.resetPosition,
       status: "LOADING",

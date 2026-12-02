@@ -67,7 +67,11 @@ test("PRO02A-003", "rendered controls: Pause/Play and Stop carry the disabled at
 
 test("PRO02A-004", "the local UI has no path that dispatches PAUSE/STOP for EXPERIENCE (controls disabled, keyboard guarded)", () => {
   const kb = read("src/player/playback/use-playback-keyboard.ts");
-  const guard = kb.indexOf('const isExperience = st.currentContentType === "EXPERIENCE"');
+  const guard = Math.max(
+    kb.indexOf("isExperienceContentType"),
+    kb.indexOf('const isExperience = st.currentContentType === "EXPERIENCE"'),
+    kb.indexOf("const isExperience ="),
+  );
   const firstPause = kb.indexOf('send({ type: "PAUSE" })');
   const firstStop = kb.indexOf('send({ type: "STOP" })');
   assert.ok(guard > 0 && guard < firstPause && guard < firstStop, "guard precedes every PAUSE/STOP dispatch in the keyboard handler");

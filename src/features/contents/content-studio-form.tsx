@@ -9,7 +9,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { MediaAssetItem } from "@/features/media/media-library";
 import { MediaAssetPicker } from "./media-asset-picker";
-import { CONTENT_TYPES, CONTENT_STATUSES } from "@/domain/types";
+import {
+  CONTENT_TYPES,
+  CONTENT_STATUSES,
+  CONTENT_CATEGORIES,
+} from "@/domain/types";
 import { Badge } from "@/components/ui/badge";
 import {
   GIF_SLIDE_HINT_PT,
@@ -27,6 +31,9 @@ export type ContentStudioInitial = {
   description?: string | null;
   durationMs: number;
   status: string;
+  category?: string;
+  advertiserName?: string | null;
+  approvalStatus?: string;
   payload: Record<string, unknown>;
   mediaAssetId?: string | null;
   media?: {
@@ -35,6 +42,12 @@ export type ContentStudioInitial = {
     mimeType: string;
     url: string;
   } | null;
+};
+
+const CATEGORY_LABELS: Record<string, string> = {
+  INSTITUTIONAL: "Institucional",
+  COMMERCIAL: "Comercial / Anunciante",
+  EMERGENCY: "Emergência / Aviso Crítico",
 };
 
 function payloadBody(type: string, payload: Record<string, unknown>): string {
@@ -117,6 +130,10 @@ export function ContentStudioForm({
   const [title, setTitle] = useState(seed.title);
   const [description, setDescription] = useState(seed.description ?? "");
   const [status, setStatus] = useState(seed.status);
+  const [category, setCategory] = useState(seed.category ?? "INSTITUTIONAL");
+  const [advertiserName, setAdvertiserName] = useState(
+    seed.advertiserName ?? "",
+  );
   const [durationMs, setDurationMs] = useState(seed.durationMs);
   const [naturalVideo, setNaturalVideo] = useState(
     (seed.type === "VIDEO" || seed.type === "AUDIO") && seed.durationMs === 0,
@@ -310,6 +327,11 @@ export function ContentStudioForm({
                 description: description || undefined,
                 durationMs: effectiveDuration,
                 status,
+                category,
+                advertiserName:
+                  category === "COMMERCIAL"
+                    ? advertiserName.trim() || null
+                    : null,
                 mediaAssetId: asset.id,
                 payload: {},
               }),
@@ -336,6 +358,11 @@ export function ContentStudioForm({
               description: description || undefined,
               durationMs: effectiveDuration,
               status,
+              category,
+              advertiserName:
+                category === "COMMERCIAL"
+                  ? advertiserName.trim() || null
+                  : null,
               mediaAssetId: selectedAssetId,
               payload: {},
             }),
@@ -359,6 +386,11 @@ export function ContentStudioForm({
             description: description || undefined,
             durationMs: effectiveDuration,
             status,
+            category,
+            advertiserName:
+              category === "COMMERCIAL"
+                ? advertiserName.trim() || null
+                : null,
             payload: buildPayload(),
           }),
         });
@@ -389,6 +421,11 @@ export function ContentStudioForm({
             description: description || null,
             durationMs: effectiveDuration,
             status,
+            category,
+            advertiserName:
+              category === "COMMERCIAL"
+                ? advertiserName.trim() || null
+                : null,
             payload: {},
             mediaAssetId: asset.id,
           }),
@@ -407,6 +444,9 @@ export function ContentStudioForm({
         description: description || null,
         durationMs: effectiveDuration,
         status,
+        category,
+        advertiserName:
+          category === "COMMERCIAL" ? advertiserName.trim() || null : null,
         payload: isMedia ? {} : buildPayload(),
       };
       if (isMedia && selectedAssetId) {
@@ -498,6 +538,39 @@ export function ContentStudioForm({
               ))}
             </select>
           </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="content-category">Categoria</Label>
+            <select
+              id="content-category"
+              className="block h-9 w-full min-w-0 rounded-md border border-[var(--color-border)] bg-white px-2 text-sm"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              disabled={busy}
+            >
+              {CONTENT_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {CATEGORY_LABELS[cat] ?? cat}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {category === "COMMERCIAL" ? (
+            <div className="space-y-2">
+              <Label htmlFor="content-advertiser">Anunciante / Patrocinador</Label>
+              <Input
+                id="content-advertiser"
+                value={advertiserName}
+                onChange={(e) => setAdvertiserName(e.target.value)}
+                placeholder="Ex.: Vodacom, Banco BCI, Livraria…"
+                maxLength={160}
+                disabled={busy}
+              />
+            </div>
+          ) : (
+            <div className="hidden sm:block" />
+          )}
 
           <div className="space-y-2 sm:col-span-2">
             <Label htmlFor="content-title">Título</Label>

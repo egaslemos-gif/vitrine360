@@ -19,6 +19,7 @@ export async function listMemberships(userId: string) {
       userId: memberships.userId,
       tenantId: memberships.tenantId,
       role: memberships.role,
+      allowedGroupIdsJson: memberships.allowedGroupIdsJson,
       status: memberships.status,
       createdAt: memberships.createdAt,
       updatedAt: memberships.updatedAt,

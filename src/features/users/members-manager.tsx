@@ -11,11 +11,23 @@ import { Badge } from "@/components/ui/badge";
 const ASSIGNABLE_ROLES = [
   "ADMIN",
   "EDITOR",
+  "INSTITUTIONAL_EDITOR",
+  "ADVERTISER",
   "OPERATOR",
   "VIEWER",
 ] as const;
 
 const SUPER_ROLES = ["SUPER_ADMIN", ...ASSIGNABLE_ROLES] as const;
+
+const ROLE_LABELS: Record<string, string> = {
+  SUPER_ADMIN: "Super Admin (Plataforma)",
+  ADMIN: "Admin (Workspace completo)",
+  EDITOR: "Editor (Conteúdos & Playlists)",
+  INSTITUTIONAL_EDITOR: "Editor Institucional (Faculdade/Unidade)",
+  ADVERTISER: "Anunciante (Comercial + Relatório PoP)",
+  OPERATOR: "Operador (Ecrãs & Aprovações)",
+  VIEWER: "Visualizador (Apenas leitura)",
+};
 
 type Member = {
   id: string;
@@ -23,15 +35,23 @@ type Member = {
   name: string;
   role: string;
   status: string;
+  allowedGroupIds?: string[];
   createdAt: string;
+};
+
+type DeviceGroupRef = {
+  id: string;
+  name: string;
 };
 
 export function MembersManager({
   members,
+  deviceGroups = [],
   currentUserId,
   operatorRole,
 }: {
   members: Member[];
+  deviceGroups?: DeviceGroupRef[];
   currentUserId: string;
   operatorRole: string;
 }) {
@@ -40,10 +60,19 @@ export function MembersManager({
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<(typeof SUPER_ROLES)[number]>("EDITOR");
+  const [newAllowedGroups, setNewAllowedGroups] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const roles =
     operatorRole === "SUPER_ADMIN" ? SUPER_ROLES : ASSIGNABLE_ROLES;
+
+  function toggleNewGroup(groupId: string) {
+    setNewAllowedGroups((prev) =>
+      prev.includes(groupId)
+        ? prev.filter((id) => id !== groupId)
+        : [...prev, groupId],
+    );
+  }
 
   async function createMember(e: React.FormEvent) {
     e.preventDefault();
@@ -51,7 +80,13 @@ export function MembersManager({
     const res = await fetch("/api/admin/users", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, name, password, role }),
+      body: JSON.stringify({
+        email,
+        name,
+        password,
+        role,
+        allowedGroupIds: newAllowedGroups,
+      }),
     });
     if (!res.ok) {
       const data = (await res.json()) as { error?: string };
@@ -61,6 +96,7 @@ export function MembersManager({
     setEmail("");
     setName("");
     setPassword("");
+    setNewAllowedGroups([]);
     router.refresh();
   }
 
@@ -127,11 +163,37 @@ export function MembersManager({
               >
                 {roles.map((r) => (
                   <option key={r} value={r}>
-                    {r}
+                    {ROLE_LABELS[r] ?? r}
                   </option>
                 ))}
               </select>
             </div>
+            {deviceGroups.length > 0 ? (
+              <div className="space-y-2">
+                <Label>Grupos de ecrãs permitidos (opcional)</Label>
+                <p className="text-[11px] text-[var(--color-muted-foreground)]">
+                  Deixe tudo desmarcado para permitir todos os grupos.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {deviceGroups.map((g) => {
+                    const checked = newAllowedGroups.includes(g.id);
+                    return (
+                      <label
+                        key={g.id}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--color-border)] px-2.5 py-1 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleNewGroup(g.id)}
+                        />
+                        {g.name}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
             <Button type="submit">Criar membro</Button>
           </form>
         </CardContent>
@@ -181,7 +243,7 @@ export function MembersManager({
                     >
                       {roles.map((r) => (
                         <option key={r} value={r}>
-                          {r}
+                          {ROLE_LABELS[r] ?? r}
                         </option>
                       ))}
                       {u.role === "SUPER_ADMIN" &&
@@ -228,9 +290,52 @@ export function MembersManager({
                   </div>
                 ) : (
                   <p className="text-xs text-[var(--color-muted-foreground)]">
-                    {u.role} — use outro ADMIN para alterar a tua membership
+                    {ROLE_LABELS[u.role] ?? u.role} — use outro ADMIN para alterar a tua membership
                   </p>
                 )}
+                {deviceGroups.length > 0 && !isSelf ? (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[11px] text-[var(--color-muted-foreground)]">
+                      Grupos:
+                    </span>
+                    {deviceGroups.map((g) => {
+                      const currentGroups = u.allowedGroupIds ?? [];
+                      const active = currentGroups.includes(g.id);
+                      return (
+                        <button
+                          key={g.id}
+                          type="button"
+                          disabled={pending}
+                          onClick={() => {
+                            const next = active
+                              ? currentGroups.filter((id) => id !== g.id)
+                              : [...currentGroups, g.id];
+                            void patch(
+                              {
+                                action: "groups",
+                                id: u.id,
+                                allowedGroupIds: next,
+                              },
+                              u.id,
+                            );
+                          }}
+                          className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                            active
+                              ? "border-[var(--color-primary)] bg-[var(--color-primary)]/10 text-[var(--color-primary)] font-medium"
+                              : "border-[var(--color-border)] text-[var(--color-muted-foreground)] hover:bg-[var(--color-surface-muted)]"
+                          }`}
+                        >
+                          {g.name}
+                        </button>
+                      );
+                    })}
+                    {(u.allowedGroupIds?.length ?? 0) === 0 ? (
+                      <span className="text-[11px] text-[var(--color-muted-foreground)]">
+                        (Todos)
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             );
           })}

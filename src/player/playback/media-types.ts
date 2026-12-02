@@ -76,6 +76,9 @@ export function classifyMediaError(input: {
     case 3:
       return { code: MEDIA_ERROR_CODES.MEDIA_DECODE_ERROR, kind: "decode" };
     case 4:
+      if (input.online === false) {
+        return { code: MEDIA_ERROR_CODES.MEDIA_LOAD_ERROR, kind: "network" };
+      }
       return { code: MEDIA_ERROR_CODES.MEDIA_UNSUPPORTED, kind: "unsupported" };
     default:
       if (input.online === false) {

@@ -56,12 +56,15 @@ export async function addPlaylistItemAction(
 ) {
   const user = await requireSession("manage_playlists");
 
-  await addPlaylistItem({
+  const id = await addPlaylistItem({
     playlistId,
     contentId,
     tenantId: user.tenantId,
     userId: user.id,
   });
+  revalidatePath(`/admin/playlists/${playlistId}`);
+  revalidatePath("/admin/playlists");
+  return id;
 }
 
 export async function removePlaylistItemAction(
@@ -71,6 +74,8 @@ export async function removePlaylistItemAction(
   const user = await requireSession("manage_playlists");
 
   await removePlaylistItem(playlistId, itemId, user.tenantId, user.id);
+  revalidatePath(`/admin/playlists/${playlistId}`);
+  revalidatePath("/admin/playlists");
 }
 
 export async function reorderPlaylistItemsAction(
@@ -80,6 +85,8 @@ export async function reorderPlaylistItemsAction(
   const user = await requireSession("manage_playlists");
 
   await reorderPlaylistItems(playlistId, orderedItemIds, user.tenantId, user.id);
+  revalidatePath(`/admin/playlists/${playlistId}`);
+  revalidatePath("/admin/playlists");
 }
 
 export async function updatePlaylistItemAction(
@@ -95,4 +102,7 @@ export async function updatePlaylistItemAction(
   const user = await requireSession("manage_playlists");
 
   await updatePlaylistItem(playlistId, itemId, updates, user.tenantId, user.id);
+  revalidatePath(`/admin/playlists/${playlistId}`);
+  revalidatePath("/admin/playlists");
 }
+

@@ -36,6 +36,34 @@
       "when": 1789900000009,
       "tag": "0009_device_command_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1790000000010,
+      "tag": "0010_proof_of_play_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1790100000011,
+      "tag": "0011_tenant_storage_configs",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1790200000012,
+      "tag": "0012_devices_effective_playback_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1790300000013,
+      "tag": "0013_prd_v2_hybrid_alerts_pop",
+      "breakpoints": true
     }
   ]
 }

@@ -12,10 +12,15 @@ import { FilterBar } from "@/components/ui/filter-bar";
 import { GridView, ListRow, ListView } from "@/components/ui/data-view";
 import { ViewSwitcher, type DataViewMode } from "@/components/ui/view-switcher";
 import { Card, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Copy, Trash2 } from "lucide-react";
+import { Copy, Trash2, Check, X } from "lucide-react";
 import { ModalOverlay, ModalPanel } from "@/components/ui/modal-shell";
 import { useIsClient } from "@/lib/use-is-client";
-import { CONTENT_TYPES, CONTENT_STATUSES } from "@/domain/types";
+import {
+  CONTENT_TYPES,
+  CONTENT_STATUSES,
+  CONTENT_CATEGORIES,
+  APPROVAL_STATUSES,
+} from "@/domain/types";
 import { isGifMime } from "@/features/contents/gif-support";
 import { TypeBadge } from "@/components/ui/type-badge";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -27,12 +32,69 @@ type Content = {
   description: string | null;
   durationMs: number;
   status: string;
+  category?: string;
+  advertiserName?: string | null;
+  approvalStatus?: string;
   version: number;
   updatedAt?: string;
   usageCount?: number;
   inUse?: boolean;
   primaryMimeType?: string | null;
 };
+
+const CATEGORY_LABELS: Record<string, string> = {
+  INSTITUTIONAL: "Institucional",
+  COMMERCIAL: "Comercial",
+  EMERGENCY: "Emergência",
+};
+
+const APPROVAL_LABELS: Record<string, string> = {
+  APPROVED: "Aprovado",
+  PENDING: "Pendente",
+  REJECTED: "Rejeitado",
+};
+
+function CategoryBadge({ category }: { category?: string }) {
+  const c = category ?? "INSTITUTIONAL";
+  if (c === "EMERGENCY") {
+    return (
+      <Badge variant="danger" className="text-[10px]">
+        EMERGÊNCIA
+      </Badge>
+    );
+  }
+  if (c === "COMMERCIAL") {
+    return (
+      <Badge variant="warning" className="text-[10px]">
+        COMERCIAL
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="muted" className="text-[10px]">
+      INSTITUCIONAL
+    </Badge>
+  );
+}
+
+function ApprovalBadge({ approvalStatus }: { approvalStatus?: string }) {
+  const s = approvalStatus ?? "APPROVED";
+  if (s === "PENDING") {
+    return (
+      <Badge variant="warning" className="text-[10px]">
+        AGUARDA APROVAÇÃO
+      </Badge>
+    );
+  }
+  if (s === "REJECTED") {
+    return (
+      <Badge variant="danger" className="text-[10px]">
+        REJEITADO
+      </Badge>
+    );
+  }
+  return null;
+}
 
 function formatDate(iso?: string) {
   if (!iso) return "—";
@@ -87,18 +149,49 @@ function groupContentsByType(items: Content[]): { type: string; items: Content[]
 function ContentActions({
   content,
   busy,
+  canApprove,
   onToggleStatus,
+  onSetApproval,
   onDuplicate,
   onDelete,
 }: {
   content: Content;
   busy: boolean;
+  canApprove: boolean;
   onToggleStatus: () => void;
+  onSetApproval: (status: "APPROVED" | "REJECTED") => void;
   onDuplicate: () => void;
   onDelete: () => void;
 }) {
+  const needsApproval = (content.approvalStatus ?? "APPROVED") === "PENDING";
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+      {canApprove && needsApproval ? (
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            className="h-8 gap-1 px-2.5 text-xs"
+            disabled={busy}
+            onClick={() => onSetApproval("APPROVED")}
+          >
+            <Check className="h-3.5 w-3.5" />
+            Aprovar
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-8 gap-1 px-2.5 text-xs text-[var(--color-destructive)]"
+            disabled={busy}
+            onClick={() => onSetApproval("REJECTED")}
+          >
+            <X className="h-3.5 w-3.5" />
+            Rejeitar
+          </Button>
+        </>
+      ) : null}
       <Button
         type="button"
         size="sm"
@@ -140,26 +233,57 @@ function ContentActions({
   );
 }
 
-export function ContentListManager({ contents }: { contents: Content[] }) {
+export function ContentListManager({
+  contents,
+  canApprove = false,
+}: {
+  contents: Content[];
+  canApprove?: boolean;
+}) {
   const router = useRouter();
   const mounted = useIsClient();
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [approvalFilter, setApprovalFilter] = useState("all");
   const [viewMode, setViewMode] = useState<DataViewMode>("list");
   const [deleteItem, setDeleteItem] = useState<Content | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const pendingApprovalCount = useMemo(
+    () => contents.filter((c) => (c.approvalStatus ?? "APPROVED") === "PENDING").length,
+    [contents],
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return contents.filter((c) => {
-      if (q && !c.title.toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        !c.title.toLowerCase().includes(q) &&
+        !(c.advertiserName ?? "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
       if (typeFilter !== "all" && c.type !== typeFilter) return false;
       if (statusFilter !== "all" && c.status !== statusFilter) return false;
+      if (
+        categoryFilter !== "all" &&
+        (c.category ?? "INSTITUTIONAL") !== categoryFilter
+      ) {
+        return false;
+      }
+      if (
+        approvalFilter !== "all" &&
+        (c.approvalStatus ?? "APPROVED") !== approvalFilter
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [contents, query, typeFilter, statusFilter]);
+  }, [contents, query, typeFilter, statusFilter, categoryFilter, approvalFilter]);
 
   const groups = useMemo(() => groupContentsByType(filtered), [filtered]);
 
@@ -214,8 +338,52 @@ export function ContentListManager({ contents }: { contents: Content[] }) {
     }
   }
 
+  async function setApproval(
+    content: Content,
+    approvalStatus: "APPROVED" | "REJECTED",
+  ) {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/admin/contents/${content.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approvalStatus }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error || "Falha ao actualizar aprovação");
+      router.refresh();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Erro ao actualizar aprovação");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
+      {pendingApprovalCount > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+          <div className="text-amber-900 dark:text-amber-200">
+            <strong>{pendingApprovalCount}</strong>{" "}
+            {pendingApprovalCount === 1
+              ? "conteúdo aguarda revisão e aprovação antes de ser exibido nos ecrãs."
+              : "conteúdos aguardam revisão e aprovação antes de serem exibidos nos ecrãs."}
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant={approvalFilter === "PENDING" ? "default" : "outline"}
+            onClick={() =>
+              setApprovalFilter(approvalFilter === "PENDING" ? "all" : "PENDING")
+            }
+          >
+            {approvalFilter === "PENDING"
+              ? "Mostrar todos"
+              : "Filtrar pendentes"}
+          </Button>
+        </div>
+      ) : null}
+
       <FilterBar>
         <div className="min-w-0 w-full flex-1 space-y-1 sm:min-w-[12rem]">
           <Label htmlFor="content-search" className="sr-only">
@@ -225,11 +393,39 @@ export function ContentListManager({ contents }: { contents: Content[] }) {
             id="content-search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Pesquisar título…"
+            placeholder="Pesquisar título ou anunciante…"
             className="h-10"
             aria-label="Pesquisar conteúdos"
           />
         </div>
+        <select
+          id="content-category-filter"
+          aria-label="Filtrar por categoria"
+          className="block h-10 w-full min-w-0 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-sm sm:w-auto sm:min-w-[9.5rem]"
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+        >
+          <option value="all">Categoria: Todas</option>
+          {CONTENT_CATEGORIES.map((cat) => (
+            <option key={cat} value={cat}>
+              {CATEGORY_LABELS[cat] ?? cat}
+            </option>
+          ))}
+        </select>
+        <select
+          id="content-approval-filter"
+          aria-label="Filtrar por aprovação"
+          className="block h-10 w-full min-w-0 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-sm sm:w-auto sm:min-w-[9.5rem]"
+          value={approvalFilter}
+          onChange={(e) => setApprovalFilter(e.target.value)}
+        >
+          <option value="all">Aprovação: Todas</option>
+          {APPROVAL_STATUSES.map((s) => (
+            <option key={s} value={s}>
+              {APPROVAL_LABELS[s] ?? s}
+            </option>
+          ))}
+        </select>
         <select
           id="content-type-filter"
           aria-label="Filtrar por tipo"
@@ -294,8 +490,10 @@ export function ContentListManager({ contents }: { contents: Content[] }) {
                       className="ui-media-card border-0 shadow-none ring-1 ring-[var(--color-border)]"
                     >
                       <CardHeader className="space-y-2 px-3 pb-2 pt-3">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <TypeBadge contentType={contentTypeLabel(c)} />
+                          <CategoryBadge category={c.category} />
+                          <ApprovalBadge approvalStatus={c.approvalStatus} />
                           <StatusBadge status={c.status} />
                           {c.inUse ? (
                             <Badge variant="muted" className="text-[10px]">
@@ -312,6 +510,7 @@ export function ContentListManager({ contents }: { contents: Content[] }) {
                           </Link>
                         </CardTitle>
                         <p className="ui-caption">
+                          {c.advertiserName ? `${c.advertiserName} · ` : ""}
                           {formatDuration(c.durationMs, c.type)} · {formatDate(c.updatedAt)}
                         </p>
                       </CardHeader>
@@ -319,7 +518,9 @@ export function ContentListManager({ contents }: { contents: Content[] }) {
                         <ContentActions
                           content={c}
                           busy={busy}
+                          canApprove={canApprove}
                           onToggleStatus={() => toggleStatus(c)}
+                          onSetApproval={(s) => setApproval(c, s)}
                           onDuplicate={() => handleDuplicate(c.id)}
                           onDelete={() => setDeleteItem(c)}
                         />
@@ -353,12 +554,19 @@ export function ContentListManager({ contents }: { contents: Content[] }) {
                           >
                             {c.title}
                           </Link>
+                          <CategoryBadge category={c.category} />
+                          <ApprovalBadge approvalStatus={c.approvalStatus} />
                           {c.inUse ? (
                             <Badge variant="muted" className="text-[10px]">
                               EM USO
                             </Badge>
                           ) : null}
                         </div>
+                        {c.advertiserName ? (
+                          <p className="mt-0.5 text-[12px] text-[var(--color-text-muted)]">
+                            Anunciante: {c.advertiserName}
+                          </p>
+                        ) : null}
                         <p className="mt-0.5 text-[12px] text-[var(--color-text-muted)] sm:hidden">
                           {contentTypeLabel(c)} · {c.status} ·{" "}
                           {formatDuration(c.durationMs, c.type)} ·{" "}
@@ -380,7 +588,9 @@ export function ContentListManager({ contents }: { contents: Content[] }) {
                       <ContentActions
                         content={c}
                         busy={busy}
+                        canApprove={canApprove}
                         onToggleStatus={() => toggleStatus(c)}
+                        onSetApproval={(s) => setApproval(c, s)}
                         onDuplicate={() => handleDuplicate(c.id)}
                         onDelete={() => setDeleteItem(c)}
                       />

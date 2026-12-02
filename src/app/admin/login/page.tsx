@@ -15,6 +15,8 @@ const OAUTH_ERRORS: Record<string, string> = {
   oauth_state: "O pedido Google expirou. Tente novamente.",
   oauth_callback: "A resposta do Google não é válida.",
   oauth_cancelled: "O login Google foi cancelado.",
+  oauth_host:
+    "O login Google não está disponível neste endereço. Use staging, TV ou PSI, ou entre com email e password.",
   email_unverified: "A conta Google não tem o email verificado.",
   invalid_token: "Não foi possível validar a identidade Google.",
   membership: "Esta conta não tem um workspace activo.",

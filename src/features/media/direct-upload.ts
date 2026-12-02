@@ -1,6 +1,10 @@
 /** Browser-side direct upload to R2 via prepare → PUT → complete. */
 
+import { resolveDeclaredMediaMime } from "@/domain/media-mime";
+
 const MAX_UPLOAD_FALLBACK = 52_428_800;
+/** Vercel serverless request body limit — multipart through the app fails above this. */
+const MAX_MULTIPART_FALLBACK_BYTES = 4_500_000;
 
 export type DirectUploadAsset = {
   id: string;
@@ -26,6 +30,11 @@ export async function sha256Hex(file: Blob): Promise<string> {
 }
 
 async function multipartUpload(file: File): Promise<DirectUploadAsset> {
+  if (file.size > MAX_MULTIPART_FALLBACK_BYTES) {
+    throw new Error(
+      "Upload directo ao storage indisponível e o ficheiro excede o limite do servidor (~4.5 MB). Verifique CORS no R2 ou o tipo MIME do ficheiro.",
+    );
+  }
   const form = new FormData();
   form.set("file", file);
   const res = await fetch("/api/admin/media", {
@@ -70,7 +79,9 @@ export async function uploadMediaFile(file: File): Promise<DirectUploadAsset> {
     );
   }
 
-  const mimeType = file.type || "application/octet-stream";
+  // WhatsApp / some OS pickers leave File.type empty → would become octet-stream
+  // and fail prepare allowlist; infer from extension without weakening server checks.
+  const mimeType = resolveDeclaredMediaMime(file.type, file.name);
   let checksum: string;
   try {
     checksum = await sha256Hex(file);
@@ -96,6 +107,7 @@ export async function uploadMediaFile(file: File): Promise<DirectUploadAsset> {
     uploadUrl?: string;
     mimeType?: string;
     error?: string;
+    directUploadSupported?: boolean;
   } = {};
   try {
     prepareData = (await prepareRes.json()) as typeof prepareData;
@@ -108,6 +120,7 @@ export async function uploadMediaFile(file: File): Promise<DirectUploadAsset> {
     if (msg === "ENTITLEMENT_DENIED" || msg === "QUOTA_EXCEEDED") {
       throw new Error("Plano actual não permite mais carregamentos de ficheiros (limite de armazenamento excedido).");
     }
+    // Legacy servers still throw this string as 400
     if (/direct upload not supported/i.test(msg)) {
       return multipartUpload(file);
     }
@@ -116,6 +129,11 @@ export async function uploadMediaFile(file: File): Promise<DirectUploadAsset> {
 
   if (prepareData.existing && prepareData.asset?.id) {
     return prepareData.asset;
+  }
+
+  // Drive / local: no R2 presign — multipart through app → provider.put
+  if (prepareData.directUploadSupported === false) {
+    return multipartUpload(file);
   }
 
   if (!prepareData.assetId || !prepareData.uploadUrl) {

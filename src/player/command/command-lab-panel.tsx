@@ -34,6 +34,7 @@ const BUTTONS: { type: DeviceCommandType; label: string }[] = [
   { type: "NEXT", label: "NEXT" },
   { type: "PREVIOUS", label: "PREV" },
   { type: "RESTART", label: "RESTART" },
+  { type: "FORCE_SYNC", label: "SYNC" },
 ];
 
 export function CommandLabPanel({

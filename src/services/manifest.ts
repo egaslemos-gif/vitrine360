@@ -12,6 +12,7 @@ import {
 import type { Device } from "@/db/schema";
 import { resolveEffectivePlayback } from "@/domain/playback-resolver";
 import { effectivePlaybackKey } from "@/domain/effective-playback-key";
+import { interleaveHybridPlaylists } from "@/domain/hybrid-interleaver";
 import { resolveEffectiveDuration } from "@/domain/playback-state";
 import { parseTransition } from "@/domain/types";
 import {
@@ -22,7 +23,6 @@ import {
 } from "@/domain/experience-content-ref";
 import { getStoredExperiencePackage } from "@/services/experience-package-store";
 import { ensureDefaultPlaylistAssigned } from "@/services/devices";
-import { getMediaStorage } from "@/services/media";
 
 const experienceLookup = packageStoreExperienceLookup(getStoredExperiencePackage);
 
@@ -91,9 +91,21 @@ export type DeviceManifest = {
   generatedAt: string;
 };
 
-async function freshPlaybackUrl(asset: { url: string; storageKey: string }) {
+async function freshPlaybackUrl(asset: {
+  id: string;
+  url: string;
+  storageKey: string;
+  storageProvider: string;
+  tenantId: string;
+}) {
+  // Private Drive assets must use the authenticated device proxy (never public uc links).
+  if (asset.storageProvider === "google_drive") {
+    return `/api/device/media/${encodeURIComponent(asset.id)}`;
+  }
   try {
-    const fresh = await getMediaStorage().getUrl(asset.storageKey);
+    const { resolveMediaStorageForAsset } = await import("@/services/media");
+    const storage = await resolveMediaStorageForAsset(asset);
+    const fresh = await storage.getUrl(asset.storageKey);
     if (
       fresh.startsWith("http://") ||
       fresh.startsWith("https://") ||
@@ -115,25 +127,77 @@ export async function buildDeviceManifest(
 
   let playlistBlock: DeviceManifest["playlist"] = null;
 
-  if (effectiveState.playlistId) {
-    playlistBlock = await buildPlaylistBlock(effectiveState.playlistId);
-  }
-
-  // EMERGENCY content interrupt: prepend urgent content to current sequence
+  // PRD Mestre v2.0 §4.2: EMERGENCY interrupts everything and plays fullscreen exclusively
+  // (works even when the device has no default playlist assigned).
   if (
     effectiveState.source === "EMERGENCY" &&
-    effectiveState.emergencyContentId &&
-    playlistBlock
+    effectiveState.emergencyContentId
   ) {
     const interrupt = await buildContentManifestItem(
       effectiveState.emergencyContentId,
     );
     if (interrupt) {
       playlistBlock = {
-        ...playlistBlock,
-        items: [interrupt, ...playlistBlock.items],
+        id: effectiveState.scheduleId ?? `emergency-${interrupt.contentId}`,
+        name: `EMERGÊNCIA: ${interrupt.title}`,
+        version: interrupt.version,
+        items: [interrupt],
       };
     }
+  }
+
+  // Hybrid interleaving when multiple schedules share the winning priority
+  if (
+    !playlistBlock &&
+    effectiveState.hybridSchedules &&
+    effectiveState.hybridSchedules.length > 1
+  ) {
+    const sources: Array<{
+      sourceId: string;
+      weightRatio: number;
+      items: ManifestItem[];
+      name: string;
+      version: number;
+    }> = [];
+
+    for (const slice of effectiveState.hybridSchedules) {
+      const block = await buildPlaylistBlock(slice.playlistId);
+      if (block && block.items.length > 0) {
+        sources.push({
+          sourceId: block.id,
+          weightRatio: slice.weightRatio,
+          items: block.items,
+          name: block.name,
+          version: block.version,
+        });
+      }
+    }
+
+    if (sources.length === 1) {
+      playlistBlock = {
+        id: sources[0]!.sourceId,
+        name: sources[0]!.name,
+        version: sources[0]!.version,
+        items: sources[0]!.items,
+      };
+    } else if (sources.length > 1) {
+      const mixedItems = interleaveHybridPlaylists(sources);
+      // Give each interleaved slot a unique playlistItemId so PoP dedupe & React keys stay distinct
+      const slottedItems = mixedItems.map((item, idx) => ({
+        ...item,
+        playlistItemId: `${item.playlistItemId}#${idx}`,
+      }));
+      playlistBlock = {
+        id: sources[0]!.sourceId,
+        name: sources.map((s) => `${s.name} (${s.weightRatio}x)`).join(" + "),
+        version: sources.reduce((sum, s) => sum + s.version, 0),
+        items: slottedItems,
+      };
+    }
+  }
+
+  if (!playlistBlock && effectiveState.playlistId) {
+    playlistBlock = await buildPlaylistBlock(effectiveState.playlistId);
   }
 
   const scheduleRows = await db
@@ -306,6 +370,7 @@ async function buildPlaylistBlock(
         eq(playlistItems.playlistId, playlistId),
         eq(playlistItems.active, true),
         eq(contents.status, "ACTIVE"),
+        eq(contents.approvalStatus, "APPROVED"),
         eq(contents.tenantId, playlist.tenantId),
       )
     )

@@ -11,10 +11,11 @@ import {
   formShellClass,
   nativeSelectClass,
 } from "@/components/ui/field";
+import { TENANT_SECTORS } from "@/domain/types";
 
 const COMMON_TIMEZONES = [
-  "UTC",
   "Africa/Maputo",
+  "UTC",
   "Africa/Johannesburg",
   "Europe/Lisbon",
   "Europe/London",
@@ -22,16 +23,33 @@ const COMMON_TIMEZONES = [
   "America/New_York",
 ];
 
+const SECTOR_LABELS: Record<string, string> = {
+  GENERAL: "Geral / Multissetor",
+  UNIVERSITY: "Universidade / Instituição de Ensino",
+  CLINIC: "Clínica / Hospital",
+  RETAIL: "Retalho / Loja / Supermercado",
+  CORPORATE: "Corporativo / Escritórios",
+};
+
 export function WorkspaceSettingsForm({
   initialName,
   initialTimezone,
+  initialSector = "GENERAL",
+  initialOperatingStart = "",
+  initialOperatingEnd = "",
 }: {
   initialName: string;
   initialTimezone: string;
+  initialSector?: string;
+  initialOperatingStart?: string;
+  initialOperatingEnd?: string;
 }) {
   const router = useRouter();
   const [name, setName] = useState(initialName);
   const [timezone, setTimezone] = useState(initialTimezone);
+  const [sector, setSector] = useState(initialSector);
+  const [opStart, setOpStart] = useState(initialOperatingStart);
+  const [opEnd, setOpEnd] = useState(initialOperatingEnd);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [pending, setPending] = useState(false);
@@ -45,10 +63,14 @@ export function WorkspaceSettingsForm({
     setPending(true);
     setError(null);
     setSaved(false);
+    const operatingHours =
+      opStart || opEnd
+        ? { start: opStart || null, end: opEnd || null }
+        : null;
     const res = await fetch("/api/admin/workspace", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, timezone }),
+      body: JSON.stringify({ name, timezone, sector, operatingHours }),
     });
     setPending(false);
     if (!res.ok) {
@@ -75,21 +97,86 @@ export function WorkspaceSettingsForm({
               autoComplete="organization"
             />
           </div>
-          <div className={fieldStackClass}>
-            <Label htmlFor="ws-tz">Timezone</Label>
-            <select
-              id="ws-tz"
-              className={nativeSelectClass}
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-            >
-              {zones.map((z) => (
-                <option key={z} value={z}>
-                  {z}
-                </option>
-              ))}
-            </select>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className={fieldStackClass}>
+              <Label htmlFor="ws-sector">Sector da organização</Label>
+              <select
+                id="ws-sector"
+                className={nativeSelectClass}
+                value={sector}
+                onChange={(e) => setSector(e.target.value)}
+              >
+                {TENANT_SECTORS.map((s) => (
+                  <option key={s} value={s}>
+                    {SECTOR_LABELS[s] ?? s}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className={fieldStackClass}>
+              <Label htmlFor="ws-tz">Timezone</Label>
+              <select
+                id="ws-tz"
+                className={nativeSelectClass}
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+              >
+                {zones.map((z) => (
+                  <option key={z} value={z}>
+                    {z}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
+
+          <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)]/40 p-4 space-y-3">
+            <div>
+              <Label className="text-sm font-semibold">
+                Horário de operação dos ecrãs (opcional)
+              </Label>
+              <p className="mt-0.5 text-xs text-[var(--color-muted-foreground)]">
+                Fora desta janela (ex.: noite em universidades ou clínicas), os
+                alertas de ecrã offline são suspensos para evitar falsos
+                positivos quando as TVs são desligadas da tomada. Deixe vazio
+                para monitorização 24h.
+              </p>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className={fieldStackClass}>
+                <Label htmlFor="ws-op-start">Início do expediente</Label>
+                <Input
+                  id="ws-op-start"
+                  type="time"
+                  value={opStart}
+                  onChange={(e) => setOpStart(e.target.value)}
+                />
+              </div>
+              <div className={fieldStackClass}>
+                <Label htmlFor="ws-op-end">Fim do expediente</Label>
+                <Input
+                  id="ws-op-end"
+                  type="time"
+                  value={opEnd}
+                  onChange={(e) => setOpEnd(e.target.value)}
+                />
+              </div>
+            </div>
+            {(opStart || opEnd) ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setOpStart("");
+                  setOpEnd("");
+                }}
+              >
+                Limpar horário (monitorizar 24h)
+              </Button>
+            ) : null}
+          </div>
+
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <Button type="submit" disabled={pending}>
               {pending ? "A guardar…" : "Guardar"}

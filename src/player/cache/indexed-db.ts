@@ -4,9 +4,31 @@ import { isFragileSmartTvBrowser } from "@/player/device/fragile-tv";
 /** IndexedDB cache for offline-first player */
 
 const DB_NAME = "vitrine360-player";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const IDB_TIMEOUT_MS = 4_000;
 const CONFIG_LS_KEY = "v360-player-config";
+const POP_QUEUE_LS_KEY = "v360-pop-queue-fallback";
+const POP_QUEUE_MAX_ITEMS = 2000;
+
+export type QueuedPopEvent = {
+  eventUuid: string;
+  contentId: string | null;
+  playlistId: string | null;
+  playlistItemId: string | null;
+  scheduleId: string | null;
+  mediaAssetId: string | null;
+  startedAt: string;
+  endedAt: string;
+  durationMs: number;
+  expectedDurationMs: number;
+  completionRatio: number;
+  status: "PLAYED" | "PARTIAL" | "SKIPPED" | "ERROR";
+  errorCode?: string | null;
+  manifestVersion?: number | null;
+  playerVersion?: string | null;
+  sessionId?: string | null;
+  checksum?: string | null;
+};
 
 export type LocalConfig = {
   deviceId: string;
@@ -120,6 +142,9 @@ function openDb(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains("blobs")) {
           db.createObjectStore("blobs");
         }
+        if (!db.objectStoreNames.contains("pop_queue")) {
+          db.createObjectStore("pop_queue", { keyPath: "eventUuid" });
+        }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error ?? new Error("indexedDB open failed"));
@@ -231,6 +256,23 @@ export async function putAssetBlob(
   db.close();
 }
 
+/** Record asset checksum/size metadata when binary bytes live in Cache API. */
+export async function putAssetMetaOnly(
+  assetId: string,
+  checksum: string,
+  size: number,
+) {
+  const db = await openDb();
+  const tx = db.transaction(["assets"], "readwrite");
+  await idbReq(
+    tx.objectStore("assets").put(
+      { id: assetId, checksum, size, storage: "cache-api" },
+      assetId,
+    ),
+  );
+  db.close();
+}
+
 export async function getAssetBlob(assetId: string): Promise<Blob | null> {
   const db = await openDb();
   const tx = db.transaction("blobs", "readonly");
@@ -299,9 +341,15 @@ export async function activateNextManifest(options?: {
   return next;
 }
 
-export async function createObjectUrl(assetId: string): Promise<string | null> {
-  const blob = await getAssetBlob(assetId);
+export async function createObjectUrl(
+  assetId: string,
+  expectedMimeType?: string,
+): Promise<string | null> {
+  let blob = await getAssetBlob(assetId);
   if (!blob) return null;
+  if (expectedMimeType && (!blob.type || blob.type === "application/octet-stream")) {
+    blob = new Blob([blob], { type: expectedMimeType });
+  }
   return URL.createObjectURL(blob);
 }
 
@@ -310,6 +358,14 @@ export async function cleanStaleAssets(): Promise<void> {
   if (!current) return;
 
   const requiredIds = new Set(current.assetIds);
+
+  // Clean Cache API media store in parallel with IndexedDB
+  try {
+    const { cleanStaleMediaCache } = await import("@/player/cache/media-cache");
+    await cleanStaleMediaCache(requiredIds);
+  } catch {
+    /* ignore */
+  }
 
   const db = await openDb();
   const tx = db.transaction(["assets", "blobs"], "readwrite");
@@ -338,9 +394,121 @@ export async function cleanStaleAssets(): Promise<void> {
   }
 }
 
+// ── Persistent Proof-of-Play queue (`pop_queue`) ────────────────────────────
+
+function readPopFallback(): QueuedPopEvent[] {
+  try {
+    const raw = window.localStorage.getItem(POP_QUEUE_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as QueuedPopEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePopFallback(events: QueuedPopEvent[]): void {
+  try {
+    if (!events.length) {
+      window.localStorage.removeItem(POP_QUEUE_LS_KEY);
+      return;
+    }
+    window.localStorage.setItem(
+      POP_QUEUE_LS_KEY,
+      JSON.stringify(events.slice(-200)),
+    );
+  } catch {
+    /* quota / private mode */
+  }
+}
+
+export async function enqueuePopEvent(event: QueuedPopEvent): Promise<void> {
+  try {
+    const db = await openDb();
+    const tx = db.transaction("pop_queue", "readwrite");
+    const store = tx.objectStore("pop_queue");
+    await idbReq(store.put(event));
+    // Bound queue size to avoid unbounded growth during months-long isolation
+    const count = await idbReq(store.count());
+    if (count > POP_QUEUE_MAX_ITEMS) {
+      const keys = await idbReq(store.getAllKeys());
+      const excess = count - POP_QUEUE_MAX_ITEMS;
+      for (let i = 0; i < excess && i < keys.length; i++) {
+        store.delete(keys[i]!);
+      }
+    }
+    db.close();
+  } catch {
+    const list = readPopFallback();
+    if (!list.some((e) => e.eventUuid === event.eventUuid)) {
+      list.push(event);
+      writePopFallback(list);
+    }
+  }
+}
+
+export async function listPendingPopEvents(
+  limit = 100,
+): Promise<QueuedPopEvent[]> {
+  try {
+    const db = await openDb();
+    const tx = db.transaction("pop_queue", "readonly");
+    const all = (await idbReq(
+      tx.objectStore("pop_queue").getAll(),
+    )) as QueuedPopEvent[];
+    db.close();
+    const sorted = (all ?? []).sort((a, b) =>
+      a.startedAt.localeCompare(b.startedAt),
+    );
+    return sorted.slice(0, limit);
+  } catch {
+    return readPopFallback().slice(0, limit);
+  }
+}
+
+export async function ackPopEvents(eventUuids: string[]): Promise<void> {
+  if (!eventUuids.length) return;
+  const ackSet = new Set(eventUuids);
+  try {
+    const db = await openDb();
+    const tx = db.transaction("pop_queue", "readwrite");
+    const store = tx.objectStore("pop_queue");
+    for (const uuid of ackSet) {
+      store.delete(uuid);
+    }
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    const remaining = readPopFallback().filter((e) => !ackSet.has(e.eventUuid));
+    writePopFallback(remaining);
+  }
+}
+
+export async function countPendingPopEvents(): Promise<number> {
+  try {
+    const db = await openDb();
+    const tx = db.transaction("pop_queue", "readonly");
+    const n = await idbReq(tx.objectStore("pop_queue").count());
+    db.close();
+    return Number(n) || 0;
+  } catch {
+    return readPopFallback().length;
+  }
+}
+
 /** Diagnostic: wipe local player state (pairing + cache). */
 export async function clearAllPlayerData(): Promise<void> {
   writeConfigToLocalStorage(null);
+  writePopFallback([]);
+  try {
+    const { clearMediaCacheApi } = await import("@/player/cache/media-cache");
+    await clearMediaCacheApi();
+  } catch {
+    /* ignore */
+  }
   try {
     window.sessionStorage.clear();
   } catch {

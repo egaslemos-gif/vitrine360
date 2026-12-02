@@ -7,9 +7,21 @@ import {
   playlistItems,
   schedules,
 } from "@/db/schema";
-import { getMediaStorage, safeFileExtension, sniffMime } from "@/services/media";
+import {
+  resolveMediaStorageForAsset,
+  resolveMediaStorageForUpload,
+  safeFileExtension,
+  sniffMime,
+  type MediaStorageProvider,
+} from "@/services/media";
 import { logActivity } from "@/services/activity-log";
-import { CONTENT_TYPES, type ContentType } from "@/domain/types";
+import {
+  APPROVAL_STATUSES,
+  CONTENT_CATEGORIES,
+  CONTENT_TYPES,
+  type ContentType,
+} from "@/domain/types";
+import { resolveDeclaredMediaMime } from "@/domain/media-mime";
 import {
   buildExperienceContentPayload,
   parseExperienceContentRef,
@@ -27,7 +39,7 @@ function assertExperienceContentPayload(
   type: ContentType | string,
   payload: Record<string, unknown>,
   tenantId: string,
-  mediaAssetId?: string,
+  mediaAssetId?: string | null,
 ) {
   if (type !== "EXPERIENCE") return;
   if (mediaAssetId) {
@@ -152,13 +164,16 @@ export function assertContentDuration(
 const contentFieldsSchema = z.object({
   type: z.enum(CONTENT_TYPES),
   title: z.string().min(1).max(200),
-  description: z.string().max(2000).optional(),
+  description: z.string().max(2000).nullable().optional(),
+  category: z.enum(CONTENT_CATEGORIES).default("INSTITUTIONAL"),
+  advertiserName: z.string().max(160).nullable().optional(),
+  approvalStatus: z.enum(APPROVAL_STATUSES).default("APPROVED"),
   durationMs: z.number().int().nonnegative().default(10000),
   payload: z.record(z.string(), z.unknown()).default({}),
   status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),
-  validFrom: z.string().optional(),
-  validTo: z.string().optional(),
-  mediaAssetId: z.string().optional(),
+  validFrom: z.string().nullable().optional(),
+  validTo: z.string().nullable().optional(),
+  mediaAssetId: z.string().nullable().optional(),
 });
 
 export const createContentSchema = contentFieldsSchema.superRefine(
@@ -209,6 +224,10 @@ export async function listContentsWithUsage(tenantId: string) {
       description: contents.description,
       durationMs: contents.durationMs,
       status: contents.status,
+      category: contents.category,
+      advertiserName: contents.advertiserName,
+      approvalStatus: contents.approvalStatus,
+      uploadedByUserId: contents.uploadedByUserId,
       version: contents.version,
       createdAt: contents.createdAt,
       updatedAt: contents.updatedAt,
@@ -252,6 +271,10 @@ export async function listContentsWithUsage(tenantId: string) {
       description: r.description,
       durationMs: r.durationMs,
       status: r.status,
+      category: r.category ?? "INSTITUTIONAL",
+      advertiserName: r.advertiserName ?? null,
+      approvalStatus: r.approvalStatus ?? "APPROVED",
+      uploadedByUserId: r.uploadedByUserId ?? null,
       version: r.version,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
@@ -381,9 +404,12 @@ export async function getContentForPreview(
 
   const links = await db
     .select({
+      id: mediaAssets.id,
       storageKey: mediaAssets.storageKey,
+      storageProvider: mediaAssets.storageProvider,
       mimeType: mediaAssets.mimeType,
       role: contentAssets.role,
+      tenantId: mediaAssets.tenantId,
     })
     .from(contentAssets)
     .innerJoin(mediaAssets, eq(mediaAssets.id, contentAssets.mediaAssetId))
@@ -401,7 +427,12 @@ export async function getContentForPreview(
   let mimeType: string | null = null;
   if (link) {
     mimeType = link.mimeType;
-    mediaUrl = await getMediaStorage().getUrl(link.storageKey);
+    if (link.storageProvider === "google_drive") {
+      mediaUrl = `/api/media/drive/${encodeURIComponent(link.storageKey)}`;
+    } else {
+      const storage = await resolveMediaStorageForAsset(link);
+      mediaUrl = await storage.getUrl(link.storageKey);
+    }
   }
 
   return {
@@ -428,8 +459,10 @@ export async function listContentsForPreview(
     .select({
       contentId: contentAssets.contentId,
       storageKey: mediaAssets.storageKey,
+      storageProvider: mediaAssets.storageProvider,
       mimeType: mediaAssets.mimeType,
       role: contentAssets.role,
+      tenantId: mediaAssets.tenantId,
     })
     .from(contentAssets)
     .innerJoin(mediaAssets, eq(contentAssets.mediaAssetId, mediaAssets.id))
@@ -437,33 +470,43 @@ export async function listContentsForPreview(
 
   const primaryByContent = new Map<
     string,
-    { storageKey: string; mimeType: string }
+    {
+      storageKey: string;
+      storageProvider: string;
+      mimeType: string;
+      tenantId: string;
+    }
   >();
   for (const link of links) {
     if (link.role === "primary" || !primaryByContent.has(link.contentId)) {
       primaryByContent.set(link.contentId, {
         storageKey: link.storageKey,
+        storageProvider: link.storageProvider,
         mimeType: link.mimeType,
+        tenantId: link.tenantId,
       });
     }
   }
 
-  const storage = getMediaStorage();
-
   return Promise.all(
     rows.map(async (row) => {
       const primary = primaryByContent.get(row.id);
-      const mediaUrl = primary
-        ? await storage.getUrl(primary.storageKey)
-        : null;
+      let mediaUrl: string | null = null;
+      if (primary) {
+        if (primary.storageProvider === "google_drive") {
+          mediaUrl = `/api/media/drive/${encodeURIComponent(primary.storageKey)}`;
+        } else {
+          const storage = await resolveMediaStorageForAsset(primary);
+          mediaUrl = await storage.getUrl(primary.storageKey);
+        }
+      }
       return {
         id: row.id,
         title: row.title,
         type: row.type,
         durationMs: row.durationMs,
         payload: parseContentPayload(row.payload),
-        mediaUrl,
-        status: row.status,
+        mediaUrl,        status: row.status,
         validFrom: row.validFrom ?? null,
         validTo: row.validTo ?? null,
         mimeType: primary?.mimeType ?? null,
@@ -473,10 +516,11 @@ export async function listContentsForPreview(
 }
 
 export async function createContent(
-  input: z.infer<typeof createContentSchema>,
+  rawInput: z.input<typeof createContentSchema>,
   tenantId: string,
   userId?: string,
 ) {
+  const input = createContentSchema.parse(rawInput);
   assertContentDuration(input.type, input.durationMs);
   assertExperienceContentPayload(
     input.type,
@@ -502,6 +546,10 @@ export async function createContent(
       type: input.type,
       title: input.title,
       description: input.description ?? null,
+      category: input.category ?? "INSTITUTIONAL",
+      advertiserName: input.advertiserName?.trim() || null,
+      approvalStatus: input.approvalStatus ?? "APPROVED",
+      uploadedByUserId: userId ?? null,
       durationMs: input.durationMs,
       payload: JSON.stringify(payload),
       status: input.status,
@@ -563,7 +611,7 @@ export async function uploadMediaAsset(params: {
     // Re-use only when the backing object is still readable. Stale dedupe rows
     // (missing R2 key after provider migration) previously caused permanent 502
     // on /api/device/media without ever re-uploading.
-    const storage = getMediaStorage();
+    const storage = await resolveMediaStorageForAsset(existing);
     try {
       if (typeof storage.getObject === "function") {
         await storage.getObject(existing.storageKey);
@@ -734,7 +782,7 @@ export async function uploadMediaAsset(params: {
   });
 
   const key = `${params.tenantId}/${id}.${ext}`;
-  const storage = getMediaStorage();
+  const storage = await resolveMediaStorageForUpload(params.tenantId);
 
   let stored;
   try {
@@ -852,7 +900,7 @@ function normalizeChecksum(raw: string): string {
 }
 
 async function probeExistingAssetReadable(
-  storage: ReturnType<typeof getMediaStorage>,
+  storage: MediaStorageProvider,
   storageKey: string,
 ): Promise<boolean> {
   try {
@@ -891,14 +939,18 @@ export async function prepareMediaUpload(params: {
     );
   }
   const declaredMime = normalizeMediaMime(
-    params.mimeType || "application/octet-stream",
+    resolveDeclaredMediaMime(
+      params.mimeType || "application/octet-stream",
+      params.fileName,
+    ),
   );
   if (!ALLOWED_MIME.has(declaredMime)) {
     throw new Error(`MIME type not allowed: ${declaredMime}`);
   }
 
   const checksum = normalizeChecksum(params.checksum);
-  const storage = getMediaStorage();
+  // Direct (presigned) upload is platform R2 only — Drive uses buffer put path.
+  const storage = await resolveMediaStorageForUpload(params.tenantId);
 
   const [existing] = await db
     .select()
@@ -912,8 +964,9 @@ export async function prepareMediaUpload(params: {
     .limit(1);
 
   if (existing) {
+    const existingStorage = await resolveMediaStorageForAsset(existing);
     const readable = await probeExistingAssetReadable(
-      storage,
+      existingStorage,
       existing.storageKey,
     );
     if (readable) {
@@ -921,8 +974,13 @@ export async function prepareMediaUpload(params: {
     }
   }
 
+  // Drive (and local) have no presigned PUT — client must use multipart buffer path.
   if (typeof storage.createUploadUrl !== "function") {
-    throw new Error("Direct upload not supported");
+    return {
+      existing: false as const,
+      directUploadSupported: false as const,
+      storageProvider: storage.name,
+    };
   }
 
   const assetId = existing?.id ?? crypto.randomUUID();
@@ -1010,7 +1068,7 @@ export async function completeMediaUpload(params: {
   }
 
   const checksum = normalizeChecksum(params.checksum);
-  const storage = getMediaStorage();
+  const storage = await resolveMediaStorageForUpload(params.tenantId);
   const ext = safeFileExtension(params.fileName);
   const storageKey = `tenants/${params.tenantId}/${params.assetId}.${ext}`;
 
@@ -1108,8 +1166,9 @@ export async function completeMediaUpload(params: {
     if (existing.id !== params.assetId) {
       await storage.delete(storageKey).catch(() => {});
     }
+    const existingStorage = await resolveMediaStorageForAsset(existing);
     const readable = await probeExistingAssetReadable(
-      storage,
+      existingStorage,
       existing.storageKey,
     );
     if (readable) {
@@ -1397,6 +1456,10 @@ export async function updateContent(
   if (input.mediaAssetId) {
     asset = await loadTenantMediaAsset(input.mediaAssetId, tenantId);
     assertMediaCompatibleWithType(nextType, asset.mimeType);
+  } else if (input.mediaAssetId === null) {
+    if (nextType === "IMAGE" || nextType === "VIDEO" || nextType === "AUDIO") {
+      throw new Error("mediaAssetId required for IMAGE/VIDEO/AUDIO content");
+    }
   }
 
   await db.transaction(async (tx) => {
@@ -1414,6 +1477,16 @@ export async function updateContent(
             ? JSON.stringify(nextPayloadObj)
             : existing.payload,
         status: input.status !== undefined ? input.status : existing.status,
+        category:
+          input.category !== undefined ? input.category : existing.category,
+        advertiserName:
+          input.advertiserName !== undefined
+            ? (input.advertiserName?.trim() || null)
+            : existing.advertiserName,
+        approvalStatus:
+          input.approvalStatus !== undefined
+            ? input.approvalStatus
+            : existing.approvalStatus,
         validFrom:
           input.validFrom !== undefined ? input.validFrom : existing.validFrom,
         validTo: input.validTo !== undefined ? input.validTo : existing.validTo,
@@ -1429,6 +1502,8 @@ export async function updateContent(
         mediaAssetId: asset.id,
         role: "primary",
       });
+    } else if (input.mediaAssetId === null) {
+      await tx.delete(contentAssets).where(eq(contentAssets.contentId, id));
     }
   });
 
@@ -1563,7 +1638,7 @@ export async function deleteMediaAsset(
     );
   }
 
-  const storage = getMediaStorage();
+  const storage = await resolveMediaStorageForAsset(existing);
   try {
     await storage.delete(existing.storageKey);
   } catch (err) {
@@ -1601,7 +1676,6 @@ export async function deduplicateMediaAssets(tenantId: string, userId?: string) 
   }
 
   let deletedCount = 0;
-  const storage = getMediaStorage();
 
   for (const group of map.values()) {
     if (group.length <= 1) continue;
@@ -1615,7 +1689,6 @@ export async function deduplicateMediaAssets(tenantId: string, userId?: string) 
     if (duplicates.length === 0) continue;
 
     const dupIds = duplicates.map(d => d.id);
-
     // 1. Remap existing content associations to canonical ID
     const affectedContents = await db
       .select({ contentId: contentAssets.contentId, mediaAssetId: contentAssets.mediaAssetId })
@@ -1659,9 +1732,10 @@ export async function deduplicateMediaAssets(tenantId: string, userId?: string) 
       }
     }
 
-    // 2. Delete duplicates from storage and DB
+    // 2. Delete duplicates from storage and DB (provider per asset — no migration)
     for (const dup of duplicates) {
       try {
+        const storage = await resolveMediaStorageForAsset(dup);
         await storage.delete(dup.storageKey);
       } catch {
         console.warn(`Failed to delete storage key ${dup.storageKey} for asset ${dup.id}`);

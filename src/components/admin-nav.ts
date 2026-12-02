@@ -56,6 +56,12 @@ export const ADMIN_NAV: {
     section: "PLAYBACK",
   },
   {
+    href: "/admin/reports/pop",
+    label: "Relatórios PoP",
+    permission: "view_pop_reports",
+    section: "PLAYBACK",
+  },
+  {
     href: "/admin/logs",
     label: "Actividade",
     permission: "view_logs",

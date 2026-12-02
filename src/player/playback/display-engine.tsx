@@ -48,22 +48,37 @@ const stageStyle: CSSProperties = {
   boxSizing: "border-box",
 };
 
+export type CompletedPlaybackRecord = {
+  item: PlaybackItem;
+  playlistId: string;
+  manifestVersion: number | null;
+  startedAtMs: number;
+  endedAtMs: number;
+  expectedDurationMs: number;
+  status: "PLAYED" | "PARTIAL" | "SKIPPED" | "ERROR";
+  errorCode?: string | null;
+};
+
 export const DisplayEngine = forwardRef<
   DisplayEngineHandle,
   {
     items: PlaybackItem[];
     playlistId?: string;
     manifestVersion?: number | null;
+    isEmergency?: boolean;
     onItemChange?: (item: PlaybackItem | null) => void;
     onPlaybackStateChange?: (state: PlaybackState) => void;
+    onItemCompleted?: (record: CompletedPlaybackRecord) => void;
   }
 >(function DisplayEngine(
   {
     items,
     playlistId = "device-playlist",
     manifestVersion = null,
+    isEmergency = false,
     onItemChange,
     onPlaybackStateChange,
+    onItemCompleted,
   },
   ref,
 ) {
@@ -86,12 +101,23 @@ export const DisplayEngine = forwardRef<
   const fingerprint = useMemo(() => playlistFingerprint(items), [items]);
   const preferContentIdRef = useRef<string | null>(null);
   const initialLoadRef = useRef(true);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
+  const pendingSyncRef = useRef<{
+    playlistId: string;
+    manifestVersion: number | null;
+    items: ReturnType<typeof toPlaylistItems>;
+  } | null>(null);
 
   // Load / soft-sync playlist — controller is SoT for index.
+  // EMERGENCY interrupts immediately; regular updates wait for slide boundary
+  // when actively playing so videos/ads are never cut mid-playback (PRD v2.0 §4.3).
   useEffect(() => {
-    const playlistItems = toPlaylistItems(items);
-    if (initialLoadRef.current) {
+    const playlistItems = toPlaylistItems(itemsRef.current);
+    if (initialLoadRef.current || isEmergency) {
       initialLoadRef.current = false;
+      pendingSyncRef.current = null;
       controller.dispatch({
         type: "LOAD_PLAYLIST",
         playlistId,
@@ -101,6 +127,23 @@ export const DisplayEngine = forwardRef<
       });
       return;
     }
+
+    const currentState = controller.getState();
+    const shouldDeferToBoundary =
+      currentState.status === "PLAYING" &&
+      currentState.currentItemIndex >= 0 &&
+      playlistItems.length > 0;
+
+    if (shouldDeferToBoundary) {
+      pendingSyncRef.current = {
+        playlistId,
+        manifestVersion,
+        items: playlistItems,
+      };
+      return;
+    }
+
+    pendingSyncRef.current = null;
     controller.dispatch({
       type: "SYNC_PLAYLIST",
       playlistId,
@@ -108,7 +151,7 @@ export const DisplayEngine = forwardRef<
       items: playlistItems,
       preferContentId: preferContentIdRef.current,
     });
-  }, [fingerprint, playlistId, manifestVersion, controller, items]);
+  }, [fingerprint, playlistId, manifestVersion, isEmergency, controller]);
 
   const state = usePlaybackState(controller);
   // Retry once, then skip failed/stalled items so unattended screens never freeze.
@@ -117,6 +160,108 @@ export const DisplayEngine = forwardRef<
     items.length > 0 && state.currentItemIndex >= 0
       ? (items[state.currentItemIndex] ?? null)
       : null;
+
+  // Apply deferred manifest swap cleanly at slide transition / end / error boundary.
+  const prevIndexForSwapRef = useRef<number>(state.currentItemIndex);
+  useEffect(() => {
+    const indexChanged = prevIndexForSwapRef.current !== state.currentItemIndex;
+    prevIndexForSwapRef.current = state.currentItemIndex;
+
+    const pending = pendingSyncRef.current;
+    if (!pending) return;
+
+    if (
+      indexChanged ||
+      state.status === "ENDED" ||
+      state.status === "ERROR" ||
+      state.status === "IDLE" ||
+      state.status === "STOPPED"
+    ) {
+      pendingSyncRef.current = null;
+      controller.dispatch({
+        type: "SYNC_PLAYLIST",
+        playlistId: pending.playlistId,
+        manifestVersion: pending.manifestVersion,
+        items: pending.items,
+        preferContentId: preferContentIdRef.current,
+      });
+    }
+  }, [state.currentItemIndex, state.status, controller]);
+
+  // Proof of Play slot tracker: emit completed record when an item finishes, errors, or transitions.
+  const activeSlotRef = useRef<{
+    key: string;
+    item: PlaybackItem;
+    playlistId: string;
+    manifestVersion: number | null;
+    startedAtMs: number;
+    emitted: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const now = Date.now();
+    const nextKey = item
+      ? `${item.playlistItemId}|${state.generation}`
+      : null;
+    const prev = activeSlotRef.current;
+
+    // Emit completion for previous item when transitioning to a different item/generation
+    if (prev && !prev.emitted && prev.key !== nextKey) {
+      prev.emitted = true;
+      const expected = prev.item.durationMs > 0 ? prev.item.durationMs : 10_000;
+      const elapsed = Math.max(0, now - prev.startedAtMs);
+      if (elapsed >= 250) {
+        onItemCompleted?.({
+          item: prev.item,
+          playlistId: prev.playlistId,
+          manifestVersion: prev.manifestVersion,
+          startedAtMs: prev.startedAtMs,
+          endedAtMs: now,
+          expectedDurationMs: expected,
+          status:
+            expected > 0 && elapsed / expected < 0.8 ? "PARTIAL" : "PLAYED",
+        });
+      }
+    }
+
+    if (item && (!prev || prev.key !== nextKey)) {
+      activeSlotRef.current = {
+        key: nextKey!,
+        item,
+        playlistId,
+        manifestVersion,
+        startedAtMs: now,
+        emitted: false,
+      };
+    } else if (!item) {
+      activeSlotRef.current = null;
+    }
+
+    // Also emit immediately on terminal ERROR for the active item
+    const cur = activeSlotRef.current;
+    if (cur && !cur.emitted && state.status === "ERROR") {
+      cur.emitted = true;
+      const expected = cur.item.durationMs > 0 ? cur.item.durationMs : 10_000;
+      onItemCompleted?.({
+        item: cur.item,
+        playlistId: cur.playlistId,
+        manifestVersion: cur.manifestVersion,
+        startedAtMs: cur.startedAtMs,
+        endedAtMs: now,
+        expectedDurationMs: expected,
+        status: "ERROR",
+        errorCode: state.error?.code ?? "PLAYBACK_ERROR",
+      });
+    }
+  }, [
+    item,
+    state.generation,
+    state.status,
+    state.error?.code,
+    playlistId,
+    manifestVersion,
+    onItemCompleted,
+  ]);
 
   useEffect(() => {
     if (item?.contentId) preferContentIdRef.current = item.contentId;
@@ -189,6 +334,7 @@ export const DisplayEngine = forwardRef<
 
   return (
     <div
+      key={item.playlistItemId}
       style={{
         position: "absolute",
         inset: 0,

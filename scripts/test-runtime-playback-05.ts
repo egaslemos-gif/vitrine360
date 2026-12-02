@@ -484,12 +484,14 @@ function main(): void {
     );
     assert.equal(video.SEEK.visible, true);
     assert.equal(video.VOLUME.visible, true);
+    assert.equal(video.PLAY_PAUSE.enabled, true);
 
     const audio = resolveControlAvailability(
       playingState({ currentContentType: "AUDIO", durationMs: 10000 }),
     );
     assert.equal(audio.SEEK.visible, true);
     assert.equal(audio.MUTE.visible, true);
+    assert.equal(audio.VOLUME.visible, true);
 
     const imageState = playingState({
       currentContentType: "IMAGE",
@@ -498,7 +500,27 @@ function main(): void {
     const image = resolveControlAvailability(imageState);
     assert.equal(image.SEEK.visible, false);
     assert.equal(image.VOLUME.visible, false);
+    assert.equal(image.MUTE.visible, false);
+    assert.equal(image.PLAY_PAUSE.enabled, true);
     assert.ok(showPresentationProgress(imageState));
+
+    const textState = playingState({
+      currentContentType: "TEXT",
+      durationMs: 8000,
+    });
+    const text = resolveControlAvailability(textState);
+    assert.equal(text.SEEK.visible, false);
+    assert.equal(text.VOLUME.visible, false);
+    assert.equal(text.MUTE.visible, false);
+    assert.equal(text.PLAY_PAUSE.enabled, true);
+    assert.ok(showPresentationProgress(textState), "TEXT uses presentation progress, not seek");
+
+    const clock = resolveControlAvailability(
+      playingState({ currentContentType: "CLOCK", durationMs: 60000 }),
+    );
+    assert.equal(clock.SEEK.visible, false);
+    assert.equal(clock.VOLUME.visible, false);
+    assert.equal(clock.PLAY_PAUSE.enabled, true);
 
     const gif = resolveControlAvailability(
       playingState({
@@ -522,6 +544,8 @@ function main(): void {
     assert.equal(exp.SEEK.visible, false);
     assert.equal(exp.VOLUME.visible, false);
     assert.equal(exp.MUTE.visible, false);
+    assert.equal(exp.PLAY_PAUSE.enabled, false);
+    assert.equal(exp.STOP.enabled, false);
   });
 
   test("MEDIA-045", "offline/local media", () => {

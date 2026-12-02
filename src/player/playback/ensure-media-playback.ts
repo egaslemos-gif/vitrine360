@@ -1,7 +1,6 @@
 /**
- * Digital-signage media start: prefer audible autoplay; if the browser blocks
- * sound (common after reload), start muted so the presentation never freezes,
- * then try to unmute once playback has begun.
+ * Digital-signage media start: prefer muted autoplay first (reliable on TVs /
+ * Chromium WebViews), then restore intended audio when the browser allows it.
  *
  * CRITICAL: callers must NOT overwrite `el.muted` immediately after calling
  * this — that undoes the muted fallback and leaves the element paused.
@@ -22,6 +21,11 @@ export type EnsureMediaPlaybackOptions = {
   onAudioBlocked?: (blocked: boolean) => void;
   /** Injectable for tests. `undefined` = browser cannot tell (old TV browsers). */
   hasUserActivation?: () => boolean | undefined;
+  /**
+   * When true (default), start muted then unmute if desired.
+   * Set false only for tests that need the legacy audible-first path.
+   */
+  preferMutedStart?: boolean;
 };
 
 export function readUserActivation(): boolean | undefined {
@@ -78,6 +82,7 @@ export function ensureMediaPlayback(
   if (!el) return;
 
   const desiredMuted = opts?.desiredMuted === true;
+  const preferMutedStart = opts?.preferMutedStart !== false;
   const desiredVolume =
     typeof opts?.desiredVolume === "number" &&
     Number.isFinite(opts.desiredVolume)
@@ -129,20 +134,19 @@ export function ensureMediaPlayback(
       if (mutedPlay && typeof mutedPlay.then === "function") {
         void mutedPlay
           .then(() => {
-            if (desiredMuted) return;
-            // Playing, but silently only because of the policy.
+            if (desiredMuted) {
+              audioBlocked(false);
+              return;
+            }
+            // Playing silently — try intended audio only when policy allows.
             if (activation() === false) {
-              // Known: no user activation yet → unmuting would make the browser pause the
-              // element. Stay muted, say so, and wait for the first gesture.
               audioBlocked(true);
               armGesture();
               return;
             }
-            // Activation present or unknown (old TV browsers): try once, then verify.
             applyDesiredAudio();
             window.setTimeout(() => {
               if (el.paused) {
-                // The browser paused it on unmute: back to muted playback, same element.
                 try {
                   el.muted = true;
                   el.setAttribute("muted", "");
@@ -166,17 +170,25 @@ export function ensureMediaPlayback(
           .catch(() => {
             fail("muted_autoplay_denied");
           });
+      } else {
+        // Older engines: play() may not return a promise — treat as best-effort start.
+        if (!desiredMuted && activation() === false) {
+          audioBlocked(true);
+          armGesture();
+        }
       }
     } catch {
       fail("muted_autoplay_threw");
     }
   };
 
-  if (desiredMuted) {
+  // Signage default: muted first (matches legacy tv.js and Chromium TV policies).
+  if (desiredMuted || preferMutedStart) {
     startMuted();
     return;
   }
 
+  // Legacy audible-first path (opt-out via preferMutedStart: false).
   try {
     applyDesiredAudio();
     const audible = el.play();

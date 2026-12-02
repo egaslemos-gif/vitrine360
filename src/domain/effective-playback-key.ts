@@ -4,14 +4,26 @@ import type { EffectivePlaybackState } from "@/domain/playback-resolver";
 export function effectivePlaybackKey(
   state: Pick<
     EffectivePlaybackState,
-    "source" | "playlistId" | "scheduleId" | "emergencyContentId" | "priority"
+    | "source"
+    | "playlistId"
+    | "scheduleId"
+    | "emergencyContentId"
+    | "priority"
+    | "hybridSchedules"
   >,
 ): string {
-  return [
+  const base = [
     state.source,
     state.playlistId ?? "",
     state.scheduleId ?? "",
     state.emergencyContentId ?? "",
     state.priority,
   ].join("|");
+  if (!state.hybridSchedules || state.hybridSchedules.length <= 1) {
+    return base;
+  }
+  const mix = state.hybridSchedules
+    .map((h) => `${h.scheduleId}:${h.playlistId}:${h.weightRatio}`)
+    .join(",");
+  return `${base}|MIX=${mix}`;
 }

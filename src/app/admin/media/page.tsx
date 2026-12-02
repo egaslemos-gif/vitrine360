@@ -2,28 +2,42 @@ import Link from "next/link";
 import { AccessDenied } from "@/components/access-denied";
 import { requireAdminPage } from "@/lib/admin-access";
 import { listMediaAssetsWithUsage } from "@/services/contents";
+import { listPlaylists } from "@/services/playlists";
+import { listDeviceGroups } from "@/services/device-groups";
 import { MediaLibrary } from "@/features/media/media-library";
+import { QuickPublishPanel } from "@/features/media/quick-publish-panel";
 import { PageHeader } from "@/components/ui/page-header";
 
 export default async function MediaPage() {
   const session = await requireAdminPage("manage_contents");
   if (!session) return <AccessDenied />;
-  const assets = await listMediaAssetsWithUsage(session.tenantId);
+
+  const [assets, playlists, groups] = await Promise.all([
+    listMediaAssetsWithUsage(session.tenantId),
+    listPlaylists(session.tenantId),
+    listDeviceGroups(session.tenantId),
+  ]);
 
   return (
     <div className="mx-auto w-full space-y-8">
       <PageHeader
-        title="Media"
-        description="Biblioteca profissional de ficheiros multimédia."
+        title="Media & Publicação Rápida"
+        description="Envie imagens, vídeos ou avisos e publique directamente nos ecrãs em 1 passo."
         actions={
           <Link
             href="/admin/contents/new"
-            className="inline-flex h-9 items-center justify-center rounded-lg bg-[var(--color-primary)] px-4 text-sm font-semibold text-[var(--color-primary-foreground)] transition-colors hover:bg-[var(--color-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"
+            className="inline-flex h-9 items-center justify-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-4 text-sm font-semibold text-[var(--color-foreground)] transition-colors hover:bg-[var(--color-muted)]"
           >
-            + Usar em Conteúdo
+            Studio Avançado / Templates
           </Link>
         }
       />
+
+      <QuickPublishPanel
+        playlists={playlists.map((p) => ({ id: p.id, name: p.name }))}
+        groups={groups.map((g) => ({ id: g.id, name: g.name }))}
+      />
+
       <MediaLibrary
         canDelete
         assets={assets.map((a) => ({

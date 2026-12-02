@@ -63,7 +63,16 @@ export async function POST(req: NextRequest) {
       return jsonOk({ id, mediaAssetId: asset.id });
     }
 
-    const body = createContentSchema.parse(await req.json());
+    const rawBody = await req.json();
+    const parsed = createContentSchema.parse(rawBody);
+    const body =
+      session.role === "ADVERTISER"
+        ? {
+            ...parsed,
+            category: "COMMERCIAL" as const,
+            approvalStatus: "PENDING" as const,
+          }
+        : parsed;
     const id = await createContent(body, session.tenantId, session.id);
     return jsonOk({ id });
   } catch (e) {

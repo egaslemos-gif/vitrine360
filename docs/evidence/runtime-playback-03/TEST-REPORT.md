@@ -1,6 +1,6 @@
 # RUNTIME-PLAYBACK-03 — TEST REPORT
 
-Passed: 43/43
+Passed: 48/48
 
 | ID | Name | Result |
 |----|------|--------|
@@ -47,3 +47,8 @@ Passed: 43/43
 | PLAYLIST-041 | PresentationTimer pause stops schedule | PASS |
 | PLAYLIST-042 | EXPERIENCE hosted timing | PASS |
 | PLAYLIST-043 | adapter has no DisplayEngine timer | PASS |
+| PLAYLIST-044 | INC-001 single TEXT NEXT stays PLAYING | PASS |
+| PLAYLIST-045 | INC-001 multi-item NEXT still LOADING | PASS |
+| PLAYLIST-046 | INC-001 native VIDEO same-item wrap uses LOADING | PASS |
+| PLAYLIST-047 | Stop→Play recovers via LOADING then READY | PASS |
+| PLAYLIST-048 | INC-002 TEXT slide binds title+body markers | PASS |

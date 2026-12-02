@@ -14,6 +14,9 @@ const schema = z.object({
   contentId: z.string().optional(),
   playerState: z.string().optional(),
   resolution: z.string().optional(),
+  storageUsageBytes: z.number().nonnegative().nullable().optional(),
+  storageQuotaBytes: z.number().nonnegative().nullable().optional(),
+  onlineStatus: z.boolean().optional(),
   /** Observational Runtime State subset — never used for authorization. */
   runtimeState: z
     .object({
@@ -82,6 +85,7 @@ export async function POST(req: NextRequest) {
     const body = schema.parse(await req.json());
     const result = await recordHeartbeat({
       deviceId: device.id,
+      tenantId: device.tenantId,
       ...body,
     });
     return jsonOk({

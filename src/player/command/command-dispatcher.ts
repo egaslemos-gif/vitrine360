@@ -36,6 +36,8 @@ export type CommandDispatcherOptions = {
   idempotency?: IdempotencyStore;
   /** Extend idempotency retention beyond command expiry (ms). */
   idempotencyGraceMs?: number;
+  /** Playlist/manifest pull — used by FORCE_SYNC (not PlaybackController). */
+  onForceSync?: () => void | Promise<void>;
   onTelemetry?: (event: {
     type:
       | "COMMAND_RECEIVED"
@@ -181,6 +183,33 @@ export function createCommandDispatcher(
           });
           return result;
         }
+      }
+
+      // Manifest sync — not a playback transport action
+      if (command.type === "FORCE_SYNC") {
+        try {
+          void Promise.resolve(options.onForceSync?.()).catch(() => undefined);
+        } catch {
+          /* never block ACK */
+        }
+        const appliedAt = now();
+        const result: CommandResult = {
+          commandId: command.commandId,
+          status: "APPLIED",
+          deviceId: command.deviceId,
+          sessionId:
+            command.sessionId ?? options.getSession()?.sessionId ?? null,
+          action: command.type,
+          appliedAt,
+          correlationId: command.correlationId,
+        };
+        store.set(command.commandId, result, command.expiresAt + grace);
+        telem?.({
+          type: "COMMAND_APPLIED",
+          commandId: command.commandId,
+          commandType: command.type,
+        });
+        return result;
       }
 
       // Map + dispatch to PlaybackController only

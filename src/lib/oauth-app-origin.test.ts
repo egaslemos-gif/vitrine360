@@ -4,6 +4,7 @@ import {
   AUTHORIZED_OAUTH_HOSTS,
   AUTHORIZED_PUBLIC_OAUTH_ORIGINS,
   appOriginFrom,
+  canStartGoogleOAuthOnOrigin,
   isAuthorizedOAuthOrigin,
   safeAppRelativeRedirect,
 } from "./oauth-app-origin";
@@ -14,6 +15,8 @@ import {
   signOAuthCookie,
 } from "./google-oauth";
 import { driveRedirectUri } from "./google-drive-oauth";
+import { GET as startGoogleOAuth } from "@/app/api/auth/google/route";
+import { NextRequest } from "next/server";
 
 const PREV_APP = process.env.APP_URL;
 const PREV_PUBLIC = process.env.NEXT_PUBLIC_APP_URL;
@@ -269,4 +272,94 @@ test("OAuth state is bound to signed cookie; missing / altered / invalid rejecte
   assert.notEqual(otherTx!.state, tx.state);
   // Caller binding: cookie state must equal query state
   assert.equal(otherTx!.state === tx.state, false);
+});
+
+test("canStartGoogleOAuthOnOrigin — allowlisted hosts may start (cookie host === callback host)", () => {
+  process.env.APP_URL = "https://vitrine360-staging.vercel.app";
+  delete process.env.NEXT_PUBLIC_APP_URL;
+  for (const origin of AUTHORIZED_PUBLIC_OAUTH_ORIGINS) {
+    assert.equal(canStartGoogleOAuthOnOrigin(origin), true, origin);
+    assert.equal(appOriginFrom(origin), origin);
+  }
+  assert.equal(canStartGoogleOAuthOnOrigin("http://localhost:3000"), true);
+  assert.equal(canStartGoogleOAuthOnOrigin("http://127.0.0.1:5173"), true);
+});
+
+test("canStartGoogleOAuthOnOrigin — unique Preview / arbitrary hosts rejected (no APP_URL fallback for start)", () => {
+  process.env.APP_URL = "https://vitrine360-staging.vercel.app";
+  delete process.env.NEXT_PUBLIC_APP_URL;
+  const preview =
+    "https://vitrine360-huh8ouyoq-egaslemos-5751s-projects.vercel.app";
+  assert.equal(canStartGoogleOAuthOnOrigin(preview), false);
+  // Fallback still exists for URI construction helpers — but start must refuse it
+  assert.equal(appOriginFrom(preview), "https://vitrine360-staging.vercel.app");
+  assert.equal(canStartGoogleOAuthOnOrigin("https://evil.example.com"), false);
+  assert.equal(
+    canStartGoogleOAuthOnOrigin("https://random.vercel.app"),
+    false,
+  );
+  assert.equal(
+    canStartGoogleOAuthOnOrigin("https://vitrine360-tv.vercel.app:8443"),
+    false,
+  );
+});
+
+test("GET /api/auth/google — authorized origin starts OAuth and sets v360_oauth", async () => {
+  process.env.APP_URL = "https://vitrine360-staging.vercel.app";
+  process.env.GOOGLE_CLIENT_ID = "test-client-id.apps.googleusercontent.com";
+  process.env.GOOGLE_CLIENT_SECRET = "test-client-secret";
+  const req = new NextRequest(
+    "https://vitrine360-tv.vercel.app/api/auth/google",
+  );
+  const res = await startGoogleOAuth(req);
+  assert.equal(res.status, 307);
+  const loc = res.headers.get("location") ?? "";
+  assert.ok(loc.startsWith("https://accounts.google.com/"), loc);
+  assert.ok(
+    loc.includes(
+      encodeURIComponent(
+        "https://vitrine360-tv.vercel.app/api/auth/google/callback",
+      ),
+    ),
+    "redirect_uri must stay on the request host",
+  );
+  const setCookie = res.headers.getSetCookie?.() ?? [];
+  const joined = setCookie.join("\n") || String(res.headers.get("set-cookie") ?? "");
+  assert.ok(/v360_oauth=/.test(joined), "OAuth state cookie must be set");
+  assert.ok(!/error=oauth_host/.test(loc));
+});
+
+test("GET /api/auth/google — Preview host does not start OAuth and does not set cookie", async () => {
+  process.env.APP_URL = "https://vitrine360-staging.vercel.app";
+  process.env.GOOGLE_CLIENT_ID = "test-client-id.apps.googleusercontent.com";
+  process.env.GOOGLE_CLIENT_SECRET = "test-client-secret";
+  const preview =
+    "https://vitrine360-huh8ouyoq-egaslemos-5751s-projects.vercel.app";
+  const req = new NextRequest(`${preview}/api/auth/google`);
+  const res = await startGoogleOAuth(req);
+  assert.equal(res.status, 307);
+  const loc = res.headers.get("location") ?? "";
+  assert.equal(
+    loc,
+    `${preview}/admin/login?error=oauth_host`,
+    "must stay on request origin with oauth_host (no open redirect)",
+  );
+  assert.ok(!loc.includes("accounts.google.com"));
+  const setCookie = res.headers.getSetCookie?.() ?? [];
+  const joined = setCookie.join("\n") || String(res.headers.get("set-cookie") ?? "");
+  assert.equal(/v360_oauth=/.test(joined), false, "must not mint OAuth cookie");
+});
+
+test("GET /api/auth/google — arbitrary origin cannot open-redirect to Google or elsewhere", async () => {
+  process.env.APP_URL = "https://vitrine360-staging.vercel.app";
+  process.env.GOOGLE_CLIENT_ID = "test-client-id.apps.googleusercontent.com";
+  process.env.GOOGLE_CLIENT_SECRET = "test-client-secret";
+  const evil = "https://evil.example.com";
+  const req = new NextRequest(`${evil}/api/auth/google`);
+  const res = await startGoogleOAuth(req);
+  assert.equal(res.status, 307);
+  const loc = res.headers.get("location") ?? "";
+  assert.equal(loc, `${evil}/admin/login?error=oauth_host`);
+  assert.ok(!loc.includes("accounts.google.com"));
+  assert.ok(!loc.includes("vitrine360-staging"));
 });

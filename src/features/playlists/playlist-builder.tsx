@@ -389,7 +389,29 @@ export function PlaylistBuilder({
 
   async function handleAddContent(contentId: string) {
     try {
-      await addPlaylistItemAction(playlist.id, contentId);
+      const newItemId = await addPlaylistItemAction(playlist.id, contentId);
+      const content = contents.find((c) => c.id === contentId);
+      if (content && newItemId) {
+        setItems((prev) => [
+          ...prev,
+          {
+            id: newItemId,
+            contentId,
+            position: prev.length,
+            durationOverrideMs: null,
+            transition: "fade",
+            fitMode: "contain",
+            active: true,
+            content: {
+              title: content.title,
+              type: content.type,
+              durationMs: content.durationMs,
+              payload: content.payload ?? {},
+              mediaUrl: content.mediaUrl,
+            },
+          },
+        ]);
+      }
       flashSaved();
       router.refresh();
     } catch (err) {

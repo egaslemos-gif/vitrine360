@@ -6,6 +6,7 @@ import { listDevicesWithPresence } from "@/services/devices";
 import { listContents } from "@/services/contents";
 import { listPlaylists } from "@/services/playlists";
 import { getTenantById } from "@/services/tenants";
+import { listTenantAlerts } from "@/services/device-alerts";
 import { db } from "@/db";
 import { activityLogs } from "@/db/schema";
 import { PageHeader } from "@/components/ui/page-header";
@@ -51,7 +52,7 @@ export default async function AdminDashboardPage() {
   const session = await requireAdminPage("view_dashboard");
   if (!session) return <AccessDenied />;
 
-  const [devices, contents, playlists, tenant, activity] = await Promise.all([
+  const [devices, contents, playlists, tenant, activity, openAlerts] = await Promise.all([
     listDevicesWithPresence(session.tenantId),
     listContents(session.tenantId),
     listPlaylists(session.tenantId),
@@ -62,6 +63,7 @@ export default async function AdminDashboardPage() {
       .where(eq(activityLogs.tenantId, session.tenantId))
       .orderBy(desc(activityLogs.createdAt))
       .limit(8),
+    listTenantAlerts(session.tenantId, "OPEN", 5).catch(() => []),
   ]);
 
   const activeDevices = devices.filter((d) => d.status !== "PENDING");
@@ -85,16 +87,52 @@ export default async function AdminDashboardPage() {
         title="Painel de Controlo"
         description={`${tenant?.name ?? "Workspace"} está operacional.`}
         actions={
-          <div className="relative w-full sm:w-auto">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-muted-foreground)]" />
-            <input
-              type="search"
-              placeholder="Pesquisar…"
-              className="h-10 w-full rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] pl-10 pr-4 text-sm text-[var(--color-foreground)] shadow-[var(--shadow-subtle)] transition-all focus:border-[var(--color-primary)] focus:shadow-[var(--shadow-card)] focus:ring-2 focus:ring-[var(--color-primary)]/20 focus:outline-none sm:w-[220px]"
-            />
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <Link
+              href="/admin/media"
+              className="inline-flex h-10 items-center justify-center rounded-full bg-[var(--color-primary)] px-4 text-sm font-semibold text-white shadow-[var(--shadow-subtle)] transition-colors hover:bg-[var(--color-primary-hover)]"
+            >
+              + Publicar Rápido
+            </Link>
+            <div className="relative flex-1 sm:w-auto">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-muted-foreground)]" />
+              <input
+                type="search"
+                placeholder="Pesquisar…"
+                className="h-10 w-full rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] pl-10 pr-4 text-sm text-[var(--color-foreground)] shadow-[var(--shadow-subtle)] transition-all focus:border-[var(--color-primary)] focus:shadow-[var(--shadow-card)] focus:ring-2 focus:ring-[var(--color-primary)]/20 focus:outline-none sm:w-[200px]"
+              />
+            </div>
           </div>
         }
       />
+
+      {openAlerts.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-4 text-amber-950">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-semibold">
+              Alertas de Saúde Activos ({openAlerts.length})
+            </p>
+            <Link
+              href="/admin/devices"
+              className="text-xs font-semibold text-amber-900 underline"
+            >
+              Ver Ecrãs
+            </Link>
+          </div>
+          <ul className="mt-2 space-y-1 text-xs">
+            {openAlerts.map((item) => (
+              <li key={item.alert.id} className="flex items-center justify-between gap-2">
+                <span>
+                  <strong>[{item.alert.alertType}]</strong> {item.alert.message}
+                </span>
+                <span className="shrink-0 opacity-75">
+                  {item.deviceName || item.deviceCode || item.alert.deviceId.slice(0, 8)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* ── Player em destaque + indicadores ── */}
       <div className="grid gap-4 sm:gap-6 xl:grid-cols-12">

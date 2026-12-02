@@ -76,6 +76,7 @@ export const createScheduleSchema = z
     startTime: optionalHHmm,
     endTime: optionalHHmm,
     priority: z.enum(["NORMAL", "HIGH", "EMERGENCY"]).default("NORMAL"),
+    weightRatio: z.number().int().min(1).max(20).default(1),
     active: z.boolean().default(true),
     targets: z
       .array(
@@ -250,6 +251,7 @@ export async function createSchedule(
       startTime,
       endTime,
       priority: input.priority,
+      weightRatio: input.weightRatio,
       active: input.active,
       tenantId,
     });
@@ -428,6 +430,7 @@ export async function updateSchedule(
         startTime: normalizeTimeToHHmm(input.startTime ?? null),
         endTime: normalizeTimeToHHmm(input.endTime ?? null),
         priority: input.priority,
+        weightRatio: input.weightRatio,
         active: input.active,
         updatedAt: new Date().toISOString(),
       })

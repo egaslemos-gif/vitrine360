@@ -27,8 +27,7 @@ async function runTests() {
   process.env.GOOGLE_DRIVE_CLIENT_EMAIL = "test@example.com";
   process.env.GOOGLE_DRIVE_PRIVATE_KEY = privateKey;
   process.env.GOOGLE_DRIVE_FOLDER_ID = "test-folder-123";
-  // process.env.NODE_ENV = "production";
-  process.env.STAGING = "true"; // allow public access
+  process.env.GOOGLE_DRIVE_PUBLIC_ACCESS = "true"; // opt-in public ACL for legacy lab path
 
   const fetchCalls: { url: string; opts: RequestInit | undefined }[] = [];
 

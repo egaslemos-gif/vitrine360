@@ -130,7 +130,9 @@ function main(): void {
     assert.equal(c.getState().currentContentId, "B");
     c.dispatch({ type: "MEDIA_ENDED", generation: gen });
     assert.equal(c.getState().currentContentId, "B");
-    assert.equal(c.getState().status, "LOADING");
+    // Soft restart keeps PLAYING for timer slides (avoids stuck LOADING).
+    assert.equal(c.getState().status, "PLAYING");
+    assert.equal(c.getState().positionMs, 0);
   });
 
   test("PLAYLIST-005", "single item modes", () => {
@@ -143,9 +145,12 @@ function main(): void {
       } else if (mode === "PLAYLIST") {
         c.dispatch({ type: "NEXT" });
         assert.equal(c.getState().currentItemIndex, 0);
+        assert.equal(c.getState().status, "PLAYING");
+        assert.equal(c.getState().positionMs, 0);
       } else {
         c.dispatch({ type: "MEDIA_ENDED", generation: gen });
         assert.equal(c.getState().currentItemIndex, 0);
+        assert.equal(c.getState().status, "PLAYING");
       }
     }
   });
@@ -625,6 +630,83 @@ function main(): void {
     );
     assert.ok(!eng.includes("setTimeout"));
     assert.ok(!eng.includes("setIndex"));
+  });
+
+  // ── Pilot INC-20261017 regression (isolated fixtures) ───────────────
+
+  test("PLAYLIST-044", "INC-001 single TEXT NEXT stays PLAYING", () => {
+    const c = load([item("TXT", "TEXT", 10000)], { repeat: "PLAYLIST" });
+    const gen0 = ready(c, 10000);
+    assert.equal(c.getState().status, "PLAYING");
+    c.dispatch({ type: "SEEK", positionMs: 3500 });
+    c.dispatch({ type: "NEXT" });
+    const s = c.getState();
+    assert.equal(s.currentItemIndex, 0);
+    assert.equal(s.currentContentId, "TXT");
+    assert.equal(s.status, "PLAYING");
+    assert.equal(s.positionMs, 0);
+    assert.ok(s.generation > gen0);
+  });
+
+  test("PLAYLIST-045", "INC-001 multi-item NEXT still LOADING", () => {
+    const c = load(
+      [
+        item("T", "TEXT", 8000),
+        item("V", "VIDEO", 0),
+        item("I", "IMAGE", 5000),
+      ],
+      { repeat: "PLAYLIST" },
+    );
+    ready(c, 8000);
+    c.dispatch({ type: "NEXT" });
+    assert.equal(c.getState().currentContentId, "V");
+    assert.equal(c.getState().status, "LOADING");
+    ready(c, 5000);
+    c.dispatch({ type: "NEXT" });
+    assert.equal(c.getState().currentContentId, "I");
+    assert.equal(c.getState().status, "LOADING");
+    ready(c, 5000);
+    c.dispatch({ type: "NEXT" });
+    assert.equal(c.getState().currentContentId, "T");
+    assert.equal(c.getState().status, "LOADING");
+  });
+
+  test("PLAYLIST-046", "INC-001 native VIDEO same-item wrap uses LOADING", () => {
+    const c = load([item("V", "VIDEO", 0)], { repeat: "PLAYLIST" });
+    ready(c, 9000);
+    c.dispatch({ type: "NEXT" });
+    assert.equal(c.getState().currentContentId, "V");
+    assert.equal(c.getState().status, "LOADING");
+  });
+
+  test("PLAYLIST-047", "Stop→Play recovers via LOADING then READY", () => {
+    const c = load([item("TXT", "TEXT", 10000)], { repeat: "PLAYLIST" });
+    ready(c, 10000);
+    c.dispatch({ type: "STOP" });
+    assert.equal(c.getState().status, "STOPPED");
+    c.dispatch({ type: "PLAY" });
+    assert.equal(c.getState().status, "LOADING");
+    ready(c, 10000);
+    assert.equal(c.getState().status, "PLAYING");
+  });
+
+  test("PLAYLIST-048", "INC-002 TEXT slide binds title+body markers", () => {
+    const adapter = fs.readFileSync(
+      path.join(ROOT, "src/player/playback/playback-renderer-adapter.tsx"),
+      "utf8",
+    );
+    assert.ok(adapter.includes('data-media-kind="text"'));
+    assert.ok(adapter.includes("data-content-title"));
+    assert.ok(adapter.includes("data-content-body"));
+    assert.ok(adapter.includes("VITRINE360 · TEXTO"));
+    const devices = fs.readFileSync(
+      path.join(ROOT, "src/services/devices.ts"),
+      "utf8",
+    );
+    assert.ok(
+      !devices.includes("Associe conteúdo para iniciar a apresentação."),
+    );
+    assert.ok(devices.includes("Mensagem de texto de demonstração"));
   });
 
   const failed = results.filter((r) => !r.pass);

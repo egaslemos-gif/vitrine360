@@ -6,6 +6,8 @@ export const USER_ROLES = [
   "EDITOR",
   "OPERATOR",
   "VIEWER",
+  "INSTITUTIONAL_EDITOR",
+  "ADVERTISER",
 ] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
@@ -17,6 +19,7 @@ export const PERMISSIONS = [
   "manage_schedules",
   "view_logs",
   "view_dashboard",
+  "view_pop_reports",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -36,9 +39,57 @@ export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
     "manage_schedules",
     "view_dashboard",
     "view_logs",
+    "view_pop_reports",
   ],
-  VIEWER: ["view_dashboard", "view_logs"],
+  VIEWER: ["view_dashboard", "view_logs", "view_pop_reports"],
+  INSTITUTIONAL_EDITOR: [
+    "manage_contents",
+    "manage_schedules",
+    "view_dashboard",
+  ],
+  ADVERTISER: [
+    "manage_contents",
+    "view_dashboard",
+    "view_pop_reports",
+  ],
 };
+
+export const CONTENT_CATEGORIES = [
+  "INSTITUTIONAL",
+  "COMMERCIAL",
+  "EMERGENCY",
+] as const;
+export type ContentCategory = (typeof CONTENT_CATEGORIES)[number];
+
+export const APPROVAL_STATUSES = [
+  "APPROVED",
+  "PENDING",
+  "REJECTED",
+] as const;
+export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
+
+export const PLAYLIST_TYPES = [
+  "INSTITUTIONAL",
+  "COMMERCIAL",
+  "MIXED",
+] as const;
+export type PlaylistType = (typeof PLAYLIST_TYPES)[number];
+
+export const TENANT_SECTORS = [
+  "GENERAL",
+  "EDUCATION",
+  "RETAIL",
+  "CORPORATE",
+  "DOOH_NETWORK",
+] as const;
+export type TenantSector = (typeof TENANT_SECTORS)[number];
+
+export const DEVICE_ALERT_TYPES = [
+  "OFFLINE_CRITICAL",
+  "STORAGE_LOW",
+  "SYNC_ERROR",
+] as const;
+export type DeviceAlertType = (typeof DEVICE_ALERT_TYPES)[number];
 
 export function hasPermission(role: UserRole, permission: Permission): boolean {
   return ROLE_PERMISSIONS[role].includes(permission);
